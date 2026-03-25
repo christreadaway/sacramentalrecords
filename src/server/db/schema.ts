@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS parishes (
   zip_code TEXT NOT NULL,
   phone TEXT,
   email TEXT,
+  domain TEXT,
   is_on_platform INTEGER DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -111,6 +112,75 @@ CREATE TABLE IF NOT EXISTS notifications (
   FOREIGN KEY (sacramental_event_id) REFERENCES sacramental_events(id)
 );
 
+-- Users table (parish secretaries / staff)
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  first_name TEXT NOT NULL,
+  last_name TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'secretary' CHECK (role IN ('secretary', 'admin', 'pastor')),
+  parish_id TEXT,
+  is_active INTEGER DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (parish_id) REFERENCES parishes(id)
+);
+
+-- Parish domains for email verification
+CREATE TABLE IF NOT EXISTS parish_domains (
+  id TEXT PRIMARY KEY,
+  parish_id TEXT NOT NULL,
+  domain TEXT NOT NULL UNIQUE,
+  verified INTEGER DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (parish_id) REFERENCES parishes(id)
+);
+
+-- Invitations to join the platform
+CREATE TABLE IF NOT EXISTS invitations (
+  id TEXT PRIMARY KEY,
+  inviting_user_id TEXT NOT NULL,
+  inviting_parish_id TEXT NOT NULL,
+  invited_email TEXT NOT NULL,
+  invited_parish_name TEXT,
+  invited_parish_city TEXT,
+  invited_parish_state TEXT,
+  token TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'expired')),
+  message TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  expires_at TEXT NOT NULL,
+  FOREIGN KEY (inviting_user_id) REFERENCES users(id),
+  FOREIGN KEY (inviting_parish_id) REFERENCES parishes(id)
+);
+
+-- Record requests between parishes
+CREATE TABLE IF NOT EXISTS record_requests (
+  id TEXT PRIMARY KEY,
+  requesting_user_id TEXT NOT NULL,
+  requesting_parish_id TEXT NOT NULL,
+  target_parish_id TEXT,
+  target_parish_name TEXT,
+  target_parish_city TEXT,
+  target_parish_state TEXT,
+  person_first_name TEXT NOT NULL,
+  person_last_name TEXT NOT NULL,
+  person_dob TEXT,
+  sacrament_type TEXT NOT NULL,
+  request_notes TEXT,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'fulfilled', 'denied', 'cancelled')),
+  response_notes TEXT,
+  response_data TEXT,
+  fulfilled_by_user_id TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (requesting_user_id) REFERENCES users(id),
+  FOREIGN KEY (requesting_parish_id) REFERENCES parishes(id),
+  FOREIGN KEY (target_parish_id) REFERENCES parishes(id),
+  FOREIGN KEY (fulfilled_by_user_id) REFERENCES users(id)
+);
+
 -- Audit Log table
 CREATE TABLE IF NOT EXISTS audit_logs (
   id TEXT PRIMARY KEY,
@@ -146,9 +216,21 @@ CREATE INDEX IF NOT EXISTS idx_events_type ON sacramental_events(sacrament_type)
 CREATE INDEX IF NOT EXISTS idx_events_date ON sacramental_events(date);
 CREATE INDEX IF NOT EXISTS idx_notifications_status ON notifications(status);
 CREATE INDEX IF NOT EXISTS idx_notifications_person ON notifications(person_id);
+CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
+CREATE INDEX IF NOT EXISTS idx_users_parish ON users(parish_id);
+CREATE INDEX IF NOT EXISTS idx_parish_domains_domain ON parish_domains(domain);
+CREATE INDEX IF NOT EXISTS idx_invitations_token ON invitations(token);
+CREATE INDEX IF NOT EXISTS idx_invitations_email ON invitations(invited_email);
+CREATE INDEX IF NOT EXISTS idx_record_requests_requesting ON record_requests(requesting_parish_id);
+CREATE INDEX IF NOT EXISTS idx_record_requests_target ON record_requests(target_parish_id);
+CREATE INDEX IF NOT EXISTS idx_record_requests_status ON record_requests(status);
 `;
 
 export const dropTables = `
+DROP TABLE IF EXISTS record_requests;
+DROP TABLE IF EXISTS invitations;
+DROP TABLE IF EXISTS parish_domains;
+DROP TABLE IF EXISTS users;
 DROP TABLE IF EXISTS audit_logs;
 DROP TABLE IF EXISTS notifications;
 DROP TABLE IF EXISTS sacramental_events;

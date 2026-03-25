@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import api from '../utils/api';
+import { useAuth } from '../contexts/AuthContext';
 import type { QuickSearchResult } from '../types';
 
 const navigation = [
@@ -17,17 +18,20 @@ const navigation = [
     ],
   },
   { name: 'Notifications', href: '/notifications' },
+  { name: 'Record Requests', href: '/record-requests' },
   { name: 'Import', href: '/import' },
 ];
 
 export default function Layout() {
   const location = useLocation();
   const navigate = useNavigate();
+  const { user, parish, logout } = useAuth();
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<QuickSearchResult[]>([]);
   const [showResults, setShowResults] = useState(false);
   const [pendingCount, setPendingCount] = useState({ outgoing: 0, incoming: 0 });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [showUserMenu, setShowUserMenu] = useState(false);
 
   useEffect(() => {
     api.getPendingNotificationCount().then(setPendingCount).catch(console.error);
@@ -58,6 +62,11 @@ export default function Layout() {
 
   const totalPending = pendingCount.outgoing + pendingCount.incoming;
 
+  const handleLogout = () => {
+    logout();
+    navigate('/login');
+  };
+
   return (
     <div className="min-h-screen bg-gray-100">
       {/* Navigation */}
@@ -71,9 +80,16 @@ export default function Layout() {
                   <rect width="100" height="100" rx="10" fill="currentColor" fillOpacity="0.2"/>
                   <path d="M50 15 L50 85 M30 35 L70 35" stroke="currentColor" strokeWidth="8" strokeLinecap="round"/>
                 </svg>
-                <span className="ml-2 text-white text-lg font-semibold hidden sm:block">
-                  Sacramental Records
-                </span>
+                <div className="ml-2 hidden sm:block">
+                  <span className="text-white text-lg font-semibold block leading-tight">
+                    Sacramental Records
+                  </span>
+                  {parish && (
+                    <span className="text-blue-300 text-xs block leading-tight">
+                      {parish.name}
+                    </span>
+                  )}
+                </div>
               </Link>
             </div>
 
@@ -121,36 +137,74 @@ export default function Layout() {
               )}
             </div>
 
-            {/* Search */}
-            <div className="hidden md:block relative">
-              <input
-                type="text"
-                placeholder="Search persons..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                onFocus={() => searchQuery.length >= 2 && setShowResults(true)}
-                onBlur={() => setTimeout(() => setShowResults(false), 200)}
-                className="w-64 px-4 py-1.5 rounded-md bg-blue-800 text-white placeholder-gray-300 border border-blue-700 focus:outline-none focus:ring-2 focus:ring-church-gold"
-              />
-              {showResults && searchResults.length > 0 && (
-                <div className="absolute right-0 mt-1 w-80 bg-white rounded-md shadow-lg z-50">
-                  <ul className="py-1 max-h-64 overflow-auto">
-                    {searchResults.map((result) => (
-                      <li
-                        key={result.id}
-                        onClick={() => handleSelectPerson(result.id)}
-                        className="px-4 py-2 hover:bg-gray-100 cursor-pointer"
-                      >
-                        <div className="font-medium text-gray-900">{result.name}</div>
-                        <div className="text-sm text-gray-500">
-                          DOB: {new Date(result.dateOfBirth).toLocaleDateString()}
-                          {result.baptismChurch && ` | Baptized: ${result.baptismChurch}`}
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
+            {/* Right side: search + user menu */}
+            <div className="hidden md:flex items-center gap-3">
+              {/* Search */}
+              <div className="relative">
+                <input
+                  type="text"
+                  placeholder="Search persons..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onFocus={() => searchQuery.length >= 2 && setShowResults(true)}
+                  onBlur={() => setTimeout(() => setShowResults(false), 200)}
+                  className="w-48 px-3 py-1.5 rounded-md bg-blue-800 text-white placeholder-gray-300 border border-blue-700 focus:outline-none focus:ring-2 focus:ring-church-gold text-sm"
+                />
+                {showResults && searchResults.length > 0 && (
+                  <div className="absolute right-0 mt-1 w-80 bg-white rounded-md shadow-lg z-50">
+                    <ul className="py-1 max-h-64 overflow-auto">
+                      {searchResults.map((result) => (
+                        <li
+                          key={result.id}
+                          onClick={() => handleSelectPerson(result.id)}
+                          className="px-4 py-2 hover:bg-gray-100 cursor-pointer"
+                        >
+                          <div className="font-medium text-gray-900">{result.name}</div>
+                          <div className="text-sm text-gray-500">
+                            DOB: {new Date(result.dateOfBirth).toLocaleDateString()}
+                            {result.baptismChurch && ` | Baptized: ${result.baptismChurch}`}
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+
+              {/* User menu */}
+              <div className="relative">
+                <button
+                  onClick={() => setShowUserMenu(!showUserMenu)}
+                  onBlur={() => setTimeout(() => setShowUserMenu(false), 200)}
+                  className="flex items-center gap-2 text-sm text-gray-200 hover:text-white px-2 py-1 rounded-md hover:bg-blue-800"
+                >
+                  <div className="h-7 w-7 bg-church-gold rounded-full flex items-center justify-center text-church-navy font-bold text-xs">
+                    {user?.firstName?.[0]}{user?.lastName?.[0]}
+                  </div>
+                  <span className="hidden lg:inline">{user?.firstName}</span>
+                  <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                  </svg>
+                </button>
+                {showUserMenu && (
+                  <div className="absolute right-0 mt-1 w-56 bg-white rounded-md shadow-lg z-50">
+                    <div className="px-4 py-3 border-b">
+                      <p className="text-sm font-medium text-gray-900">{user?.firstName} {user?.lastName}</p>
+                      <p className="text-xs text-gray-500">{user?.email}</p>
+                      <p className="text-xs text-gray-400 mt-0.5">{parish?.name}</p>
+                    </div>
+                    <div className="py-1">
+                      <Link to="/setup" className="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100">
+                        Parish Settings
+                      </Link>
+                      <button onClick={handleLogout}
+                        className="block w-full text-left px-4 py-2 text-sm text-red-600 hover:bg-gray-100">
+                        Sign Out
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* Mobile menu button */}
@@ -205,6 +259,17 @@ export default function Layout() {
                   </Link>
                 )
               )}
+              {/* Mobile user info + logout */}
+              <div className="border-t border-blue-700 mt-3 pt-3">
+                <div className="px-3 py-2">
+                  <p className="text-sm text-gray-300">{user?.firstName} {user?.lastName}</p>
+                  <p className="text-xs text-gray-400">{user?.email}</p>
+                </div>
+                <button onClick={handleLogout}
+                  className="block w-full text-left px-3 py-2 text-base text-red-300 hover:bg-blue-700">
+                  Sign Out
+                </button>
+              </div>
             </div>
           </div>
         )}

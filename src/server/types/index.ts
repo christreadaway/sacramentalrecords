@@ -121,9 +121,66 @@ export interface Parish {
   zipCode: string;
   phone?: string;
   email?: string;
-  isOnPlatform: boolean; // For digital notification routing
+  domain?: string;
+  isOnPlatform: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export type UserRole = 'secretary' | 'admin' | 'pastor';
+
+export interface User {
+  id: string;
+  email: string;
+  firstName: string;
+  lastName: string;
+  role: UserRole;
+  parishId: string;
+  parishName?: string;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type RecordRequestStatus = 'pending' | 'fulfilled' | 'denied' | 'cancelled';
+
+export interface RecordRequest {
+  id: string;
+  requestingUserId: string;
+  requestingParishId: string;
+  requestingParishName?: string;
+  targetParishId?: string;
+  targetParishName?: string;
+  targetParishCity?: string;
+  targetParishState?: string;
+  personFirstName: string;
+  personLastName: string;
+  personDob?: string;
+  sacramentType: SacramentType;
+  requestNotes?: string;
+  status: RecordRequestStatus;
+  responseNotes?: string;
+  responseData?: any;
+  fulfilledByUserId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type InvitationStatus = 'pending' | 'accepted' | 'expired';
+
+export interface Invitation {
+  id: string;
+  invitingUserId: string;
+  invitingParishId: string;
+  invitedEmail: string;
+  invitedParishName?: string;
+  invitedParishCity?: string;
+  invitedParishState?: string;
+  token: string;
+  status: InvitationStatus;
+  message?: string;
+  createdAt: string;
+  expiresAt: string;
 }
 
 export interface Notification {

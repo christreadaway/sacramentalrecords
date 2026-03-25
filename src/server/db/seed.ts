@@ -1,4 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
+import bcrypt from 'bcryptjs';
 import db from './index.js';
 
 // Seed the database with sample data for demo purposes
@@ -10,8 +11,8 @@ const now = new Date().toISOString();
 // Create our parish
 const ourParishId = uuidv4();
 db.prepare(`
-  INSERT OR REPLACE INTO parishes (id, name, diocese, address, city, state, zip_code, phone, email, is_on_platform, created_at, updated_at)
-  VALUES (?, 'St. Michael the Archangel Catholic Church', 'Diocese of Austin', '1500 University Ave', 'Austin', 'TX', '78701', '(512) 555-0100', 'office@stmichael-austin.org', 1, ?, ?)
+  INSERT OR REPLACE INTO parishes (id, name, diocese, address, city, state, zip_code, phone, email, domain, is_on_platform, created_at, updated_at)
+  VALUES (?, 'St. Michael the Archangel Catholic Church', 'Diocese of Austin', '1500 University Ave', 'Austin', 'TX', '78701', '(512) 555-0100', 'office@stmichael-austin.org', 'stmichael-austin.org', 1, ?, ?)
 `).run(ourParishId, now, now);
 
 // Create some other parishes (for cross-parish notifications)
@@ -325,9 +326,24 @@ db.prepare(`
   now
 );
 
+// Create parish domain record
+db.prepare(`
+  INSERT INTO parish_domains (id, parish_id, domain, created_at)
+  VALUES (?, ?, 'stmichael-austin.org', ?)
+`).run(uuidv4(), ourParishId, now);
+
+// Create a demo user (password: "demo1234")
+const demoUserId = uuidv4();
+const demoPasswordHash = bcrypt.hashSync('demo1234', 12);
+db.prepare(`
+  INSERT INTO users (id, email, password_hash, first_name, last_name, role, parish_id, created_at, updated_at)
+  VALUES (?, 'secretary@stmichael-austin.org', ?, 'Jane', 'Doe', 'secretary', ?, ?, ?)
+`).run(demoUserId, demoPasswordHash, ourParishId, now, now);
+
 console.log('Database seeded successfully!');
 console.log(`Created:`);
 console.log(`  - 3 parishes`);
 console.log(`  - ${persons.length} persons`);
 console.log(`  - ${events.length} sacramental events`);
 console.log(`  - 1 pending notification`);
+console.log(`  - 1 demo user (secretary@stmichael-austin.org / demo1234)`);
