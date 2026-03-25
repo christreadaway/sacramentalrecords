@@ -200,6 +200,64 @@ CREATE TABLE IF NOT EXISTS entry_sequences (
   year INTEGER NOT NULL
 );
 
+-- Document uploads for scanned sacramental record books
+CREATE TABLE IF NOT EXISTS document_uploads (
+  id TEXT PRIMARY KEY,
+  parish_id TEXT NOT NULL,
+  uploaded_by_user_id TEXT NOT NULL,
+  register_type TEXT NOT NULL CHECK (register_type IN ('baptism', 'first_communion', 'confirmation', 'marriage', 'death')),
+  filename TEXT NOT NULL,
+  original_filename TEXT NOT NULL,
+  file_path TEXT NOT NULL,
+  file_size INTEGER NOT NULL,
+  page_count INTEGER,
+  first_page_date TEXT,
+  last_page_date TEXT,
+  first_entry_number TEXT,
+  last_entry_number TEXT,
+  book_volume TEXT,
+  book_years TEXT,
+  description TEXT,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'processing', 'completed', 'failed')),
+  processing_started_at TEXT,
+  processing_completed_at TEXT,
+  records_extracted INTEGER DEFAULT 0,
+  records_flagged INTEGER DEFAULT 0,
+  error_message TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (parish_id) REFERENCES parishes(id),
+  FOREIGN KEY (uploaded_by_user_id) REFERENCES users(id)
+);
+
+-- OCR review queue for illegible/uncertain items
+CREATE TABLE IF NOT EXISTS ocr_review_queue (
+  id TEXT PRIMARY KEY,
+  document_upload_id TEXT NOT NULL,
+  page_number INTEGER NOT NULL,
+  entry_number_on_page TEXT,
+  register_type TEXT NOT NULL,
+  raw_ocr_text TEXT,
+  confidence_score REAL,
+  extracted_data TEXT,
+  flagged_fields TEXT,
+  flag_reason TEXT NOT NULL CHECK (flag_reason IN ('low_confidence', 'illegible', 'incomplete', 'validation_error', 'manual_review')),
+  image_region TEXT,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'in_review', 'resolved', 'skipped', 'created_record')),
+  reviewed_by_user_id TEXT,
+  reviewed_at TEXT,
+  corrected_data TEXT,
+  person_id TEXT,
+  sacramental_event_id TEXT,
+  notes TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (document_upload_id) REFERENCES document_uploads(id),
+  FOREIGN KEY (reviewed_by_user_id) REFERENCES users(id),
+  FOREIGN KEY (person_id) REFERENCES persons(id),
+  FOREIGN KEY (sacramental_event_id) REFERENCES sacramental_events(id)
+);
+
 -- Initialize entry sequences
 INSERT OR IGNORE INTO entry_sequences (register_type, current_number, year) VALUES ('baptism', 0, 2026);
 INSERT OR IGNORE INTO entry_sequences (register_type, current_number, year) VALUES ('first_communion', 0, 2026);
@@ -224,9 +282,17 @@ CREATE INDEX IF NOT EXISTS idx_invitations_email ON invitations(invited_email);
 CREATE INDEX IF NOT EXISTS idx_record_requests_requesting ON record_requests(requesting_parish_id);
 CREATE INDEX IF NOT EXISTS idx_record_requests_target ON record_requests(target_parish_id);
 CREATE INDEX IF NOT EXISTS idx_record_requests_status ON record_requests(status);
+CREATE INDEX IF NOT EXISTS idx_document_uploads_parish ON document_uploads(parish_id);
+CREATE INDEX IF NOT EXISTS idx_document_uploads_status ON document_uploads(status);
+CREATE INDEX IF NOT EXISTS idx_document_uploads_register ON document_uploads(register_type);
+CREATE INDEX IF NOT EXISTS idx_ocr_review_queue_upload ON ocr_review_queue(document_upload_id);
+CREATE INDEX IF NOT EXISTS idx_ocr_review_queue_status ON ocr_review_queue(status);
+CREATE INDEX IF NOT EXISTS idx_ocr_review_queue_register ON ocr_review_queue(register_type);
 `;
 
 export const dropTables = `
+DROP TABLE IF EXISTS ocr_review_queue;
+DROP TABLE IF EXISTS document_uploads;
 DROP TABLE IF EXISTS record_requests;
 DROP TABLE IF EXISTS invitations;
 DROP TABLE IF EXISTS parish_domains;

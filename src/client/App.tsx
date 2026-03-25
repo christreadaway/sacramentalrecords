@@ -14,6 +14,8 @@ import ParishSetup from './pages/ParishSetup';
 import Login from './pages/Login';
 import Register from './pages/Register';
 import RecordRequests from './pages/RecordRequests';
+import DocumentUpload from './pages/DocumentUpload';
+import ReviewQueue from './pages/ReviewQueue';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, loading } = useAuth();
@@ -85,6 +87,10 @@ function App() {
 
         {/* Import route */}
         <Route path="import" element={<ImportPage />} />
+
+        {/* Document scanning/OCR routes */}
+        <Route path="documents" element={<DocumentUpload />} />
+        <Route path="documents/review" element={<ReviewQueue />} />
 
         {/* Parish setup route */}
         <Route path="setup" element={<ParishSetup />} />
