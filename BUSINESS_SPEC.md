@@ -1,5 +1,5 @@
 # Sacramental Records Management System — Business Product Spec
-**Version:** 1.0 | **Date:** 2026-02-16 | **Repo:** github.com/christreadaway/sacramentalrecords
+**Version:** 1.0 | **Date:** 2026-02-16
 
 ---
 

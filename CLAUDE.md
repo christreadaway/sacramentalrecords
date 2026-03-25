@@ -3,10 +3,7 @@
 ## About This Project
 Digital sacramental records management system (SRMS) for Catholic parishes. Replaces manual register books. Manages Baptismal, First Communion, Confirmation, Marriage, and Death registers. Cross-parish notification system per Canon Law. Person-centric data model tracking each individual's sacramental life.
 
-## About Me (Chris Treadaway)
-Product builder, not a coder. I bring requirements and vision — you handle implementation.
-
-**Working with me:**
+## Working Style
 - Bias toward action — just do it, don't argue
 - Make terminal commands dummy-proof (always start with `cd ~/sacramentalrecords`)
 - Minimize questions — make judgment calls and tell me what you chose
@@ -24,7 +21,7 @@ Product builder, not a coder. I bring requirements and vision — you handle imp
 - **Always start commands with:** `cd ~/sacramentalrecords`
 
 ## PII Rules (CRITICAL — Sacramental records are deeply personal)
-❌ NEVER include: real parish names → [Parish Name], real person names → [Person Name], baptismal dates tied to real people, sponsor/godparent names → [Sponsor Name], marriage details, death records, Canon Law case numbers, file paths with /Users/christreadaway → use ~/
+❌ NEVER include: real parish names → [Parish Name], real person names → [Person Name], baptismal dates tied to real people, sponsor/godparent names → [Sponsor Name], marriage details, death records, Canon Law case numbers, personal file paths → use ~/
 ✅ ALWAYS use placeholders
 **MAXIMUM SENSITIVITY:** These are sacred religious records.
 
