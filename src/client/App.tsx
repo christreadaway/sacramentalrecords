@@ -1,4 +1,5 @@
 import { Routes, Route, Navigate } from 'react-router-dom';
+import { useAuth } from './contexts/AuthContext';
 import Layout from './components/Layout';
 import Dashboard from './pages/Dashboard';
 import PersonList from './pages/PersonList';
@@ -10,11 +11,55 @@ import NotificationList from './pages/NotificationList';
 import NotificationDetail from './pages/NotificationDetail';
 import ImportPage from './pages/ImportPage';
 import ParishSetup from './pages/ParishSetup';
+import Login from './pages/Login';
+import Register from './pages/Register';
+import RecordRequests from './pages/RecordRequests';
+
+function ProtectedRoute({ children }: { children: React.ReactNode }) {
+  const { isAuthenticated, loading } = useAuth();
+
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-100">
+        <div className="text-gray-500">Loading...</div>
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return <Navigate to="/login" replace />;
+  }
+
+  return <>{children}</>;
+}
 
 function App() {
+  const { isAuthenticated, loading } = useAuth();
+
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-100">
+        <div className="text-gray-500">Loading...</div>
+      </div>
+    );
+  }
+
   return (
     <Routes>
-      <Route path="/" element={<Layout />}>
+      {/* Public routes */}
+      <Route path="/login" element={
+        isAuthenticated ? <Navigate to="/" replace /> : <Login />
+      } />
+      <Route path="/register" element={
+        isAuthenticated ? <Navigate to="/" replace /> : <Register />
+      } />
+
+      {/* Protected routes */}
+      <Route path="/" element={
+        <ProtectedRoute>
+          <Layout />
+        </ProtectedRoute>
+      }>
         <Route index element={<Dashboard />} />
 
         {/* Person routes */}
@@ -34,6 +79,9 @@ function App() {
         {/* Notification routes */}
         <Route path="notifications" element={<NotificationList />} />
         <Route path="notifications/:id" element={<NotificationDetail />} />
+
+        {/* Record requests (multi-parish) */}
+        <Route path="record-requests" element={<RecordRequests />} />
 
         {/* Import route */}
         <Route path="import" element={<ImportPage />} />

@@ -187,6 +187,7 @@ function mapParishFromDb(row: any) {
     zipCode: row.zip_code,
     phone: row.phone,
     email: row.email,
+    domain: row.domain,
     isOnPlatform: !!row.is_on_platform,
     createdAt: row.created_at,
     updatedAt: row.updated_at,

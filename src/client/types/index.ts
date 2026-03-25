@@ -98,9 +98,55 @@ export interface Parish {
   zipCode: string;
   phone?: string;
   email?: string;
+  domain?: string;
   isOnPlatform: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export type RecordRequestStatus = 'pending' | 'fulfilled' | 'denied' | 'cancelled';
+
+export interface RecordRequest {
+  id: string;
+  requestingUserId: string;
+  requestingParishId: string;
+  requestingParishName?: string;
+  requestingParishCity?: string;
+  requestingParishState?: string;
+  requestingParishEmail?: string;
+  requesterName?: string;
+  requesterEmail?: string;
+  targetParishId?: string;
+  targetParishName?: string;
+  targetParishCity?: string;
+  targetParishState?: string;
+  personFirstName: string;
+  personLastName: string;
+  personDob?: string;
+  sacramentType: SacramentType;
+  requestNotes?: string;
+  status: RecordRequestStatus;
+  responseNotes?: string;
+  responseData?: any;
+  fulfilledByUserId?: string;
+  fulfillerName?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Invitation {
+  id: string;
+  inviterName: string;
+  invitedEmail: string;
+  invitedParishName?: string;
+  invitedParishCity?: string;
+  invitedParishState?: string;
+  status: 'pending' | 'accepted' | 'expired';
+  message?: string;
+  token: string;
+  registrationLink: string;
+  createdAt: string;
+  expiresAt: string;
 }
 
 export interface Notification {
