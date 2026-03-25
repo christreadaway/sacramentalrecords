@@ -19,7 +19,14 @@ const navigation = [
   },
   { name: 'Notifications', href: '/notifications' },
   { name: 'Record Requests', href: '/record-requests' },
-  { name: 'Import', href: '/import' },
+  {
+    name: 'Import',
+    children: [
+      { name: 'CSV/Excel Import', href: '/import' },
+      { name: 'Document Scanning', href: '/documents' },
+      { name: 'Review Queue', href: '/documents/review' },
+    ],
+  },
 ];
 
 export default function Layout() {

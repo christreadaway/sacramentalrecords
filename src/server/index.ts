@@ -13,6 +13,7 @@ import exportRouter from './routes/export.js';
 import dashboardRouter from './routes/dashboard.js';
 import authRouter from './routes/auth.js';
 import recordRequestsRouter from './routes/record-requests.js';
+import documentIngestionRouter from './routes/document-ingestion.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -35,6 +36,7 @@ app.use('/api/import', importRouter);
 app.use('/api/export', exportRouter);
 app.use('/api/dashboard', dashboardRouter);
 app.use('/api/record-requests', recordRequestsRouter);
+app.use('/api/documents', documentIngestionRouter);
 
 // Health check
 app.get('/api/health', (req, res) => {
