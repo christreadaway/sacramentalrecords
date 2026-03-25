@@ -1,6 +1,5 @@
 ﻿# SacramentalRecords - Project Status
 
-> **Repository:** `github.com/christreadaway/sacramentalrecords`
 > **Category:** Church
 > **Local Path:** `~/sacramentalrecords/`
 
