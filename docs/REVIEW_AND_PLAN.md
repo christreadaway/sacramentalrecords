@@ -51,7 +51,7 @@ Severity scale. **Critical** means records could be exposed or lost. **High** me
 | C5 | Any password accepted (even one character). No limit on sign-in attempts | Fixed. Ten character minimum, sign-in and registration rate limits, failed sign-ins recorded in the audit trail |
 | C6 | Roles stored but never checked. Any secretary could do anything | Fixed. Administrator, pastor, and secretary permissions enforced on the server |
 | C7 | Old session tokens kept working after a user was deactivated | Fixed. The user is re-checked on every request, so deactivation is immediate |
-| C8 | Known vulnerable packages (Express chain, the spreadsheet library) | Fixed. Patched versions installed. The spreadsheet library now comes from its maintained source |
+| C8 | Known vulnerable packages (Express chain, the spreadsheet library, the router, the build tool) and a deprecated upload library with known denial-of-service flaws | Fixed. `npm audit` reports zero. The spreadsheet library comes from its maintained source, the router and build tool are on patched versions, the upload library is on its supported 2.x line, and an unneeded id package was removed |
 | C9 | Scanned page images and the database were not excluded from git | Fixed. `data/`, `uploads/`, `backups/`, `logs/`, and database files are ignored |
 
 ### High (broken features and wrong records)
@@ -75,6 +75,9 @@ Severity scale. **Critical** means records could be exposed or lost. **High** me
 | H15 | Register PDF rows overlapped when remarks were long | Fixed |
 | H16 | Production build failed on type errors, and the production server looked for the client in the wrong folder | Fixed. `npm run build` and `npm start` work |
 | H17 | Demo data used real-looking names and a real cathedral address | Fixed. All demo data is fictional |
+| H18 | The same person could be given two baptisms, two confirmations, or two deaths | Fixed. Once-only sacraments are refused a second time with a clear message |
+| H19 | A new baptism could be saved without the facts Canon 877 requires (date and place of birth, a parent) | Fixed for new entries. The form asks for them before saving. Entries copied from old books keep whatever the book holds |
+| H20 | A hand-written book number in one register (say "101" in the baptism book) blocked the same number in every other register | Fixed. Book numbers are unique within each register only. Profession of faith shares the baptismal register, as it does on paper. Database upgrade v3 |
 
 ### Medium (usability and quieter correctness)
 
@@ -92,6 +95,9 @@ Severity scale. **Critical** means records could be exposed or lost. **High** me
 | M10 | Server file paths leaked in API responses | Fixed |
 | M11 | No duplicate check when adding a person | Fixed. Likely duplicates are shown before saving |
 | M12 | No error logging to diagnose problems | Fixed. Daily log files with request ids, no personal data, plus a "Copy debug report" button for Claude Code |
+| M13 | No way back in after a forgotten password | Fixed. Administrators make a one-time reset link (24 hours) under Settings, Staff. A locked-out sole administrator can run `npm run reset-password` on the server |
+| M14 | The change history existed in the database but nobody could read it | Fixed. A Change history page for pastors and administrators, in plain words, with before and after values for every correction, and a link from each person's record |
+| M15 | Search terms and invitation tokens could appear in the server access log through the address bar | Fixed. Those paths are redacted before logging |
 
 ### Low (polish)
 
@@ -101,6 +107,9 @@ Severity scale. **Critical** means records could be exposed or lost. **High** me
 | L2 | Form labels not tied to inputs (screen readers) | Fixed on the main forms |
 | L3 | Unknown API paths returned the web page instead of an error | Fixed |
 | L4 | Thin README | Fixed |
+| L5 | Dashboard "recent entries" could list entries saved in the same second in a shifting order | Fixed |
+| L6 | Secretaries saw a hidden permission error in the background on every dashboard load (backup status is for administrators) | Fixed. The app only asks for what the role can see |
+| L7 | Two unused packages, one a large native image library, made installs slower and more fragile on parish computers | Fixed. Removed |
 
 ---
 
@@ -111,7 +120,7 @@ What is in place.
 1. Every record route requires a signed session. Sessions last 12 hours.
 2. Every query is filtered to the user's parish. A parish backup download contains only that parish.
 3. Joining a parish requires an invitation from its administrator. A parish always keeps at least one active administrator.
-4. Passwords are hashed with bcrypt, minimum ten characters. Sign-in is rate limited. Unknown emails and wrong passwords get the same message and take the same time.
+4. Passwords are hashed with bcrypt, minimum ten characters. Sign-in is rate limited. Unknown emails and wrong passwords get the same message and take the same time. Password reset links are stored only as a fingerprint, work once, and expire in 24 hours.
 5. Security headers are set, the API is never cached, and cross-origin access is off unless configured.
 6. Log files never contain names, dates, or anything typed into a form. The audit trail, which does hold record content, stays inside the database with the records.
 7. Database upgrades take a full backup first and never discard a row.
@@ -123,6 +132,12 @@ What is still open (see the plan below).
 3. **Backups are not encrypted** and the automatic ones live on the same machine. An off-site encrypted copy is the next step.
 4. **The audit trail can be read but not exported**, and nothing alerts on unusual activity.
 5. **Rate limits are in memory.** Fine for one server, not for several.
+6. **The parish backup download does not include scanned page images.** They live in `data/uploads/` and need to be copied separately. The README says so.
+
+### Known limits (by design for now)
+
+1. Multi-page TIFF files are turned away with a message asking for PDF instead. Single-page TIFF, PNG, JPEG, and PDF all work.
+2. Text recognition downloads its language data the first time a scan is read, so the first scan needs an internet connection.
 
 ---
 
@@ -193,7 +208,7 @@ Security, parish separation, invitations, roles, validation, entry numbers, date
 
 ## How this was tested
 
-1. An automated test suite (`npm test`) starts a real server against a throwaway database and checks sign-in rules, invitations, roles, parish separation, record rules, entry numbering, notices, PDFs, import, backups, the database upgrade path, and date handling.
-2. A browser walkthrough clicked through every screen as a secretary and as an administrator.
+1. An automated test suite (`npm test`, 67 tests in 7 files) starts a real server against a throwaway database and checks sign-in rules, invitations, password resets, roles, parish separation, record rules, entry numbering, notices, PDFs, spreadsheet import (including Excel dates), scanned books from upload to register entry, backups, the change history, the database upgrade path, and date handling in an American time zone.
+2. A browser walkthrough visited all 23 screens as a secretary, an administrator, and a second parish's administrator on a desktop screen, and as a secretary on a phone-sized screen, watching for errors, broken text, and sideways scrolling. It found none. Correcting a record and reading it back in the change history was also checked in the browser.
 3. The production build was built and started.
 4. A copy of a database from the original version was upgraded and every row checked.

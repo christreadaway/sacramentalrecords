@@ -83,13 +83,13 @@ A digital sacramental records platform that replaces the five physical register 
 - **Joining a Parish** - Only by an invitation link from that parish's administrator, tied to the invited email. Free email domains never identify a parish
 - **Roles** - Secretary (keeps the registers), Pastor (also reads the audit trail and backup status), Administrator (also manages staff, parish details, and backups). A parish always keeps one active administrator
 - **Passwords** - At least 10 characters, bcrypt hashed, sign-in rate limited. Administrators make one-time reset links; `npm run reset-password` covers a locked-out administrator
-- **Audit Trail** - Every create, correction, notation, status change, export, sign-in, and backup is recorded with who and when. Corrections keep the previous values
+- **Audit Trail** - Every create, correction, notation, status change, export, sign-in, and backup is recorded with who and when. Corrections keep the previous values. Pastors and administrators read it on the Change history page (`/history`), filtered by kind of change or by one person
 - **Backups** - Automatic daily server backups (newest 14 kept), a parish-only backup download for administrators with a 30 day reminder, and a full backup before any schema upgrade
 - **Logging** - JSON-lines log files with request ids and no personal data; a "Copy debug report" button for troubleshooting
 - **Future** - Encrypted off-site backup with parish-controlled keys, two-factor sign-in, diocese verification of new parishes
 
 ### Register Rules
-- Entry numbers are YEAR-TYPE-NNN per parish, per register, by the year of the sacrament, assigned inside the save (a failed save uses no number) and unique within the parish. A historical book number can be typed instead
+- Entry numbers are YEAR-TYPE-NNN per parish, per register, by the year of the sacrament, assigned inside the save (a failed save uses no number) and unique within that register (profession of faith shares the baptismal register). A historical book number can be typed instead, and the same book number may appear in different registers
 - A new baptism entry records date and place of birth and at least one parent (canon 877). Historical entries with a book number are exempt
 - Baptism, First Communion, Confirmation, Death, and Profession of Faith are recorded once per person; corrections edit the existing entry
 - Recording a baptism or confirmation keeps the person record in step; baptismal certificates list every notation
@@ -114,7 +114,7 @@ A digital sacramental records platform that replaces the five physical register 
 - `record_requests` - Cross-parish record requests
 - `register_sequences` - Next entry number per parish, register, and year
 
-Schema version is kept in SQLite `PRAGMA user_version` (currently 2). Upgrades run at startup, back up first, and never drop a row.
+Schema version is kept in SQLite `PRAGMA user_version` (currently 3). Upgrades run at startup, back up first, and never drop a row.
 
 ## 8. API Endpoints
 All endpoints except sign-in, registration, invitation and reset-link lookups, health, and the client error log require `Authorization: Bearer <token>`. Errors are always `{ error, requestId, details? }` with 400 validation, 401 not signed in, 403 role, 404 not found or another parish's record, 409 conflict.
@@ -150,7 +150,7 @@ All endpoints except sign-in, registration, invitation and reset-link lookups, h
 - `GET /api/documents/review-queue`, `GET|PUT /api/documents/review-queue/:id`, `POST /api/documents/review-queue/:id/create-record|skip|restore`, `GET /api/documents/stats`
 
 ### Administration and Diagnostics
-- `GET /api/admin/backup` (admin, parish-only copy), `GET /api/admin/backup/status`, `GET /api/admin/audit` (admin or pastor)
+- `GET /api/admin/backup` (admin, parish-only copy), `GET /api/admin/backup/status`, `GET /api/admin/audit` (admin or pastor; filters `action`, `entityType`, `entityId`, `personId`, where `personId` includes that person's register entries)
 - `GET /api/health`, `POST /api/logs/client`, `GET /api/logs/info`, `GET /api/logs/recent` (admin)
 
 ## 9. Business Model

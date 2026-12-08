@@ -29,13 +29,13 @@ That system has worked for centuries. It also has real weaknesses.
 7. **Certificates and register pages as PDFs.** Baptismal certificates include every notation, which is what marriage preparation requires.
 8. **Find anyone in seconds.** Search by first, middle, last, maiden, or confirmation name.
 9. **Record requests between parishes.** Ask another parish for a record and track the answer.
-10. **A record of every change.** Who changed what, and when, for every entry. Corrections never silently overwrite the past.
+10. **A record of every change.** Who added, corrected, printed, or sent what, and when. Corrections show what the entry said before, so nothing in a register is ever changed without a trace. Pastors and administrators see it under Settings, Change history, or from any person's record.
 
 ## Who it is for
 
 1. **Parish secretaries.** The daily user. Enters sacraments, answers certificate requests, sends and records notices.
 2. **Pastors.** Review records and the change history.
-3. **Parish administrators.** Invite staff, manage roles, download backups.
+3. **Parish administrators.** Invite staff, manage roles, make password reset links, download backups.
 4. **Religious education coordinators.** Import whole classes after First Communion and Confirmation.
 
 ## How records are protected
@@ -46,7 +46,7 @@ Sacramental records are deeply personal. The app treats them that way.
 2. **Each parish sees only its own records.** Parishes on a shared install never see each other's registers. The only thing that crosses between parishes is a Canon Law notice or a record request, addressed to one parish.
 3. **Joining a parish takes an invitation.** Nobody can add themselves to a parish. The parish administrator sends an invitation link to a specific email address.
 4. **Roles.** Secretaries keep the registers. Pastors can also review the change history. Administrators also manage staff and backups.
-5. **Strong sign-in rules.** Passwords of at least ten characters, limits on repeated sign-in attempts, and sessions that expire after 12 hours.
+5. **Strong sign-in rules.** Passwords of at least ten characters, limits on repeated sign-in attempts, and sessions that expire after 12 hours. A forgotten password is handled by the parish administrator, who makes a one-time reset link that works for 24 hours.
 6. **Logs never hold personal data.** The diagnostic log records what happened (which screen, which error) but never names, dates, or anything typed into a form.
 7. **Upgrades never lose data.** Before the database is upgraded to a new version, the app makes a full copy of it.
 
@@ -104,7 +104,7 @@ cd ~/sacramentalrecords && npm run db:seed -- --reset
 cd ~/sacramentalrecords && npm test
 ```
 
-The tests start their own server on a throwaway database. They never touch your data.
+The tests start their own server on a throwaway database. They never touch your data. They cover sign-in and invitations, password resets, parish separation (one parish can never see another's records), register numbering, Canon Law notices, spreadsheet import, scanned books, backups, and database upgrades.
 
 ---
 
@@ -138,14 +138,22 @@ The app then runs at http://localhost:3000. In production it refuses to start wi
 
 None of these folders are ever committed to git.
 
-**Copy the `backups/` folder somewhere else regularly** (an external drive or the diocese). A backup on the same computer does not survive that computer.
+**Copy the `backups/` folder somewhere else regularly** (an external drive or the diocese). A backup on the same computer does not survive that computer. The backup an administrator downloads from Settings holds the records but not the scanned page images, so copy `data/uploads/` as well.
+
+### If an administrator is locked out
+
+Any administrator can make a reset link for a staff member under Settings, Staff. If the only administrator forgets their password, run this on the computer that runs the app. It prints a one-time link.
+
+```bash
+cd ~/sacramentalrecords && npm run reset-password -- someone@example.org
+```
 
 ---
 
 ## When something goes wrong
 
 1. Every error message in the app shows a **reference code**. The same code is in the log file.
-2. **Settings, then Diagnostics, then Copy debug report** copies everything needed to diagnose a problem (app version, recent errors, the screens visited) without any personal data. Paste it into Claude Code.
+2. **Help, then Copy debug report** copies everything needed to diagnose a problem (app version, recent errors, the screens visited) without any personal data. For administrators it also includes recent server log entries. Paste it into Claude Code. The same button appears on the error screen if a page fails to load.
 3. Server logs are in `logs/`. Each line is one JSON event with a request id.
 
 ---
@@ -158,7 +166,7 @@ src/server/        Express API
   routes/          One file per area (persons, sacraments, notifications, ...)
   db/              Schema, upgrades, demo data
   lib/             Logging, validation, backups, register numbering, notices
-  services/        PDF generation
+  services/        PDF generation, scanned page reading (OCR), spreadsheet parsing
 tests/             Automated tests (npm test)
 docs/              Review and plan of attack
 ```

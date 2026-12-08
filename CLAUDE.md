@@ -43,7 +43,7 @@ npm run dev
 ```
 Opens at http://localhost:5173. Demo users (password `sacraments123`, all fictional) are admin@parish-a.example.org, secretary@parish-a.example.org, and admin@parish-b.example.org (a second parish, for cross-parish notices).
 - `npm run db:seed -- --reset` wipes and reseeds (backs the database up first)
-- `npm test` runs the automated suite (each test file starts its own server on a throwaway database in the OS temp folder)
+- `npm test` runs the automated suite, 67 tests (each test file starts its own server on a throwaway database in the OS temp folder; scanned-book tests use a text-layer PDF so no OCR download is needed)
 - `npm run build` then `JWT_SECRET=<48+ random chars> NODE_ENV=production npm start` for production on port 3000
 - `npm run reset-password -- someone@example.org` prints a one-time reset link (for a locked-out administrator)
 
