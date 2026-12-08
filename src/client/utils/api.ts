@@ -42,10 +42,11 @@ async function toApiError(response: Response, path: string): Promise<ApiError> {
     // not JSON (proxy error page, server down)
   }
   const requestId = body?.requestId || response.headers.get('X-Request-Id') || undefined;
+  // No JSON body on a 5xx means our server never answered (the dev proxy or a gateway did)
   const message =
     body?.error ||
-    (response.status === 502 || response.status === 504
-      ? 'The server is not responding. Check that it is running.'
+    (response.status >= 500
+      ? 'The server is not responding. Check that the app is still running on this computer.'
       : `Request failed (${response.status})`);
   const err = new ApiError(message, response.status, body?.code, requestId, body?.details);
   clientLog[response.status >= 500 ? 'error' : 'warn']('API request failed', {
@@ -156,6 +157,8 @@ export const api = {
   getInvitation: (token: string) => request('GET', `/auth/invitation/${encodeURIComponent(token)}`),
   changePassword: (currentPassword: string, newPassword: string) =>
     request('POST', '/auth/change-password', { currentPassword, newPassword }),
+  getPasswordReset: (token: string) => request('GET', `/auth/password-reset/${encodeURIComponent(token)}`),
+  resetPassword: (token: string, newPassword: string) => request('POST', '/auth/password-reset', { token, newPassword }),
 
   // ---------------------------------------------------------------- staff (parish administrators)
   getStaff: () => request('GET', '/staff'),
@@ -165,6 +168,7 @@ export const api = {
   setStaffRole: (id: string, role: string) => request('PUT', `/staff/${id}/role`, { role }),
   deactivateStaff: (id: string) => request('POST', `/staff/${id}/deactivate`),
   reactivateStaff: (id: string) => request('POST', `/staff/${id}/reactivate`),
+  createPasswordReset: (id: string) => request('POST', `/staff/${id}/password-reset`),
 
   // ---------------------------------------------------------------- admin: backup, audit, logs
   getBackupStatus: () => request('GET', '/admin/backup/status'),

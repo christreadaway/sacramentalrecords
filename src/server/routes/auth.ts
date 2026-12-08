@@ -21,6 +21,7 @@ import { rateLimit } from '../middleware/rate-limit.js';
 import { asyncHandler, badRequest, conflict, notFound, optionalString, requiredString } from '../lib/http.js';
 import { logAudit } from '../lib/registers.js';
 import { logger } from '../lib/logger.js';
+import { findPasswordReset } from '../lib/password-reset.js';
 
 const router = Router();
 
@@ -78,7 +79,7 @@ function findPendingInvitation(token: string): any {
     .prepare(
       `SELECT i.*, p.name AS inviting_parish_name
        FROM invitations i JOIN parishes p ON i.inviting_parish_id = p.id
-       WHERE i.token = ? AND i.status = 'pending'`
+       WHERE i.token = ? AND i.status = 'pending' AND i.kind IN ('parish', 'staff')`
     )
     .get(token) as any;
   if (!invitation) return null;
@@ -269,5 +270,33 @@ router.get('/invitation/:token', lookupLimiter, (req: AuthRequest, res: Response
     expiresAt: invitation.expires_at,
   });
 });
+
+// ---------------------------------------------------------------------------- password reset links
+// Links are made by a parish administrator (Settings, Staff) or with `npm run reset-password`.
+router.get('/password-reset/:token', lookupLimiter, (req: AuthRequest, res: Response) => {
+  const row = findPasswordReset(String(req.params.token || ''));
+  if (!row) throw notFound('Password reset link');
+  res.json({ email: row.email, firstName: row.first_name, expiresAt: row.expires_at });
+});
+
+router.post(
+  '/password-reset',
+  registerLimiter,
+  asyncHandler(async (req: AuthRequest, res: Response) => {
+    const row = findPasswordReset(String(req.body?.token || ''));
+    if (!row) throw badRequest('This reset link is invalid, has already been used, or has expired. Ask your parish administrator for a new one.');
+    const password = validatePassword(req.body?.newPassword);
+    if (!row.is_active) throw badRequest('This account has been deactivated. Ask your parish administrator.');
+    const hash = await bcrypt.hash(password, BCRYPT_ROUNDS);
+    const now = new Date().toISOString();
+    db.transaction(() => {
+      db.prepare(`UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?`).run(hash, now, row.id);
+      db.prepare(`UPDATE invitations SET status = 'accepted' WHERE id = ?`).run(row.reset_id);
+      logAudit({ id: row.id, parishId: row.parish_id }, 'user', row.id, 'update', null, { field: 'password', via: 'reset_link' });
+    })();
+    logger.info('password reset with link', { reqId: req.requestId, userId: row.id });
+    res.json(sessionPayload(db.prepare('SELECT * FROM users WHERE id = ?').get(row.id)));
+  })
+);
 
 export default router;

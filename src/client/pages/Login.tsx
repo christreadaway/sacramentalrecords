@@ -97,6 +97,9 @@ export default function Login() {
             <p className="text-xs text-gray-500">
               Joining a parish that already uses the app? Ask your parish administrator for an invitation link.
             </p>
+            <p className="text-xs text-gray-500">
+              Forgot your password? Ask your parish administrator for a reset link (Settings, Staff).
+            </p>
           </div>
         </div>
 

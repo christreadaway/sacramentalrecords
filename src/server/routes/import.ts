@@ -238,7 +238,7 @@ function planImport(buffer: Buffer, type: RegisterType, parishId: string, parish
           const baptism = otherBaptism.get(parishId, row.existingPersonId) as { date: string } | undefined;
           if (baptism) errors.push(`${fullName} already has a baptism entry (${baptism.date}) in your register`);
         }
-        if (row.duplicate) warnings.push(`${row.duplicateReason}. This row will be skipped.`);
+        if (row.duplicate) warnings.push(`${row.duplicateReason}.`);
         if (!row.duplicate && errors.length === 0) {
           seenEvents.set(eventKey, row.rowNumber);
           if (!seenPersons.has(personKey)) seenPersons.set(personKey, row.rowNumber);
@@ -249,10 +249,15 @@ function planImport(buffer: Buffer, type: RegisterType, parishId: string, parish
     if (type !== 'baptism' && !row.baptizedHere && row.baptismChurch && fold(row.baptismChurch) === fold(parishName)) {
       row.baptizedHere = true;
     }
+    // Shown to people as a list of sentences
+    row.errors = row.errors.map(asSentence);
+    row.warnings = row.warnings.map(asSentence);
     rows.push(row);
   }
   return { rows, ignoredColumns: sheet.ignoredColumns };
 }
+
+const asSentence = (message: string) => (/[.!?)]$/.test(message) ? message : `${message}.`);
 
 function previewRow(row: PlannedRow) {
   return {
@@ -403,7 +408,7 @@ router.post(
 
       for (const row of ordered) {
         if (row.errors.length > 0) {
-          result.skipped.push({ row: row.rowNumber, error: row.errors.join('; ') });
+          result.skipped.push({ row: row.rowNumber, error: row.errors.join(' ') });
           continue;
         }
         if (row.duplicate) {

@@ -39,7 +39,7 @@ app.disable('x-powered-by');
 function redactPath(p: string): string {
   return p
     .replace(/^(\/api\/persons\/search\/).+$/, '$1[redacted]')
-    .replace(/^(\/api\/auth\/(?:invitation|check-domain)\/).+$/, '$1[redacted]');
+    .replace(/^(\/api\/auth\/(?:invitation|check-domain|password-reset)\/).+$/, '$1[redacted]');
 }
 
 app.use((req: AuthRequest, res: Response, next: NextFunction) => {

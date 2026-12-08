@@ -7,7 +7,9 @@ import { ApiError, errorMessage } from '../utils/api';
 export function ErrorAlert({ error, onRetry, className = '' }: { error: unknown; onRetry?: () => void; className?: string }) {
   if (!error) return null;
   const message = typeof error === 'string' ? error : errorMessage(error);
-  const requestId = error instanceof ApiError ? error.requestId : undefined;
+  const rawId = error instanceof ApiError ? error.requestId : undefined;
+  // Server errors already end with "Reference: <id>"; do not show it twice
+  const requestId = rawId && !message.includes(rawId) ? rawId : undefined;
   return (
     <div role="alert" className={`rounded-md border border-red-200 bg-red-50 p-4 text-sm text-red-800 ${className}`}>
       <p className="font-medium">{message}</p>

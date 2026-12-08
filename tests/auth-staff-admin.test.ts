@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import fs from 'fs';
 import path from 'path';
-import { startServer, TestServer, USERS } from './helpers.js';
+import { execFileSync } from 'child_process';
+import { ROOT, startServer, TestServer, USERS } from './helpers.js';
 
 let s: TestServer;
 let A: any, SEC: any, B: any;
@@ -143,6 +144,46 @@ test('change password', async () => {
   assert.equal((await s.call('POST', '/auth/change-password', { currentPassword: 'first-password', newPassword: 'second-password' }, u.body.token)).status, 200);
   assert.equal((await s.call('POST', '/auth/login', { email: 'pw@parish-a.example.org', password: 'second-password' })).status, 200);
   assert.equal((await s.call('POST', '/auth/login', { email: 'pw@parish-a.example.org', password: 'first-password' })).status, 401);
+});
+
+test('password reset links: admin only, same parish, one use, hashed in storage', async () => {
+  const inv = await s.call('POST', '/staff/invitations', { email: 'forgot@parish-a.example.org' }, A.token);
+  const u = await s.call('POST', '/auth/register', { email: 'forgot@parish-a.example.org', password: 'original-pass', firstName: 'For', lastName: 'Got', invitationToken: inv.body.token });
+  assert.equal((await s.call('POST', `/staff/${u.body.user.id}/password-reset`, undefined, SEC.token)).status, 403);
+  assert.equal((await s.call('POST', `/staff/${u.body.user.id}/password-reset`, undefined, B.token)).status, 404);
+  const made = await s.call('POST', `/staff/${u.body.user.id}/password-reset`, undefined, A.token);
+  assert.equal(made.status, 201);
+  const token = new URL(made.body.resetLink, 'http://x').searchParams.get('token')!;
+  // The token is not stored as-is, and it is not an invitation
+  const dbFile = path.join(s.dir, 'data', 'srms.db');
+  const raw = new Database(dbFile, { readonly: true });
+  assert.equal((raw.prepare('SELECT COUNT(*) c FROM invitations WHERE token = ?').get(token) as any).c, 0);
+  raw.close();
+  assert.equal((await s.call('GET', `/auth/invitation/${token}`)).status, 404);
+  const look = await s.call('GET', `/auth/password-reset/${token}`);
+  assert.equal(look.body.email, 'forgot@parish-a.example.org');
+  assert.equal((await s.call('POST', '/auth/password-reset', { token, newPassword: 'short' })).status, 400);
+  const done = await s.call('POST', '/auth/password-reset', { token, newPassword: 'brand-new-pass' });
+  assert.equal(done.status, 200);
+  assert.ok(done.body.token, 'signed in after reset');
+  assert.equal((await s.call('POST', '/auth/login', { email: 'forgot@parish-a.example.org', password: 'brand-new-pass' })).status, 200);
+  assert.equal((await s.call('POST', '/auth/login', { email: 'forgot@parish-a.example.org', password: 'original-pass' })).status, 401);
+  assert.equal((await s.call('POST', '/auth/password-reset', { token, newPassword: 'another-pass-1' })).status, 400, 'works once');
+  // A newer link replaces an older one
+  const first = await s.call('POST', `/staff/${u.body.user.id}/password-reset`, undefined, A.token);
+  await s.call('POST', `/staff/${u.body.user.id}/password-reset`, undefined, A.token);
+  const firstToken = new URL(first.body.resetLink, 'http://x').searchParams.get('token')!;
+  assert.equal((await s.call('GET', `/auth/password-reset/${firstToken}`)).status, 404);
+});
+
+test('command line reset link for a locked-out administrator', async () => {
+  const out = execFileSync(process.execPath, ['--import', 'tsx', 'src/server/db/reset-password.ts', USERS.adminB], { env: s.env, cwd: ROOT }).toString();
+  const m = /reset-password\?token=([a-f0-9]{64})/.exec(out);
+  assert.ok(m, out);
+  const done = await s.call('POST', '/auth/password-reset', { token: m![1], newPassword: 'admin-b-new-pass' });
+  assert.equal(done.status, 200);
+  assert.equal(done.body.user.email, USERS.adminB);
+  B = await s.login(USERS.adminB, 'admin-b-new-pass');
 });
 
 test('parish backup holds only that parish and updates the reminder', async () => {

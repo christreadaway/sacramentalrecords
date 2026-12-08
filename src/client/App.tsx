@@ -14,6 +14,7 @@ import ImportPage from './pages/ImportPage';
 import ParishSetup from './pages/ParishSetup';
 import Login from './pages/Login';
 import Register from './pages/Register';
+import ResetPassword from './pages/ResetPassword';
 import RecordRequests from './pages/RecordRequests';
 import DocumentUpload from './pages/DocumentUpload';
 import ReviewQueue from './pages/ReviewQueue';
@@ -74,6 +75,7 @@ function App() {
       <Route path="/login" element={isAuthenticated ? <Navigate to="/" replace /> : <Login />} />
       {/* Register handles the signed-in case itself (someone may open an invitation link on a shared computer) */}
       <Route path="/register" element={<Register />} />
+      <Route path="/reset-password" element={<ResetPassword />} />
 
       {/* Protected routes */}
       <Route

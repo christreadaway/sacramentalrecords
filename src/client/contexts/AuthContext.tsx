@@ -59,6 +59,7 @@ interface AuthContextType {
   idleSecondsLeft: number | null;
   login: (email: string, password: string) => Promise<void>;
   register: (data: RegisterData) => Promise<void>;
+  resetPassword: (token: string, newPassword: string) => Promise<void>;
   /** Manual sign out (no message) */
   logout: () => void;
   /** Reload the parish name and details after they were edited in Parish Settings */
@@ -132,7 +133,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setSessionMessage(message);
       if (wasSignedIn) clientLog.info('Session ended', { context: { reason } });
       const here = locationRef.current;
-      if (here.pathname !== '/login' && here.pathname !== '/register') {
+      if (here.pathname !== '/login' && here.pathname !== '/register' && here.pathname !== '/reset-password') {
         navigate('/login', { replace: true, state: { from: here.pathname + here.search } });
       }
     },
@@ -295,6 +296,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     startSession(result);
   };
 
+  const resetPassword = async (token: string, newPassword: string) => {
+    const result = await api.resetPassword(token, newPassword);
+    startSession(result);
+  };
+
   const logout = useCallback(() => {
     clearLocalSession();
     setSessionMessage(null);
@@ -328,6 +334,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         idleSecondsLeft,
         login,
         register,
+        resetPassword,
         logout,
         refreshSession,
       }}

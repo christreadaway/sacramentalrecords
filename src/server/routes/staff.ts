@@ -9,6 +9,7 @@ import { AuthRequest, requireRole, UserRole } from '../middleware/auth.js';
 import { asyncHandler, badRequest, conflict, notFound, oneOf, optionalEmail, optionalString } from '../lib/http.js';
 import { logAudit } from '../lib/registers.js';
 import { USER_ROLES } from '../db/schema.js';
+import { createPasswordReset } from '../lib/password-reset.js';
 
 const router = Router();
 const adminOnly = requireRole('admin');
@@ -153,6 +154,15 @@ router.post('/:id/reactivate', adminOnly, (req: AuthRequest, res: Response) => {
   db.prepare('UPDATE users SET is_active = 1, updated_at = ? WHERE id = ?').run(new Date().toISOString(), target.id);
   logAudit(req.user, 'user', target.id, 'reactivate', { isActive: false }, { isActive: true });
   res.json(mapUser(db.prepare('SELECT * FROM users WHERE id = ?').get(target.id)));
+});
+
+// A one-time link the administrator gives to a staff member who forgot their password
+router.post('/:id/password-reset', adminOnly, (req: AuthRequest, res: Response) => {
+  const target = ownUser(req.user!.parishId, req.params.id);
+  if (!target.is_active) throw conflict('Turn this person\'s access back on before making a reset link.');
+  const link = createPasswordReset(target, req.user!.id);
+  logAudit(req.user, 'user', target.id, 'update', null, { field: 'password_reset_link' });
+  res.status(201).json({ resetLink: link.resetLink, expiresAt: link.expiresAt, email: target.email });
 });
 
 export default router;

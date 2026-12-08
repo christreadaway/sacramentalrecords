@@ -50,6 +50,7 @@ export default function StaffSection() {
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [shownLinkId, setShownLinkId] = useState<string | null>(null);
+  const [resetLink, setResetLink] = useState<{ memberId: string; name: string; link: string; expiresAt: string } | null>(null);
 
   const loadStaff = useCallback(() => {
     setStaffError(null);
@@ -138,6 +139,31 @@ export default function StaffSection() {
     await runAction(member.id, () => api.reactivateStaff(member.id), `${member.firstName} ${member.lastName} can sign in again.`);
   };
 
+  const makeResetLink = async (member: StaffMember) => {
+    const ok = await confirm({
+      title: `Make a password reset link for ${member.firstName} ${member.lastName}?`,
+      body: (
+        <>
+          <p>Use this when {member.firstName} has forgotten their password. Give them the link in person or by email.</p>
+          <p>The link works once, for one day. Their current password keeps working until they use it.</p>
+        </>
+      ),
+      confirmLabel: 'Make reset link',
+    });
+    if (!ok) return;
+    setBusyId(member.id);
+    setActionError(null);
+    setActionMessage(null);
+    try {
+      const data = (await api.createPasswordReset(member.id)) as { resetLink: string; expiresAt: string };
+      setResetLink({ memberId: member.id, name: `${member.firstName} ${member.lastName}`, link: absoluteLink(data.resetLink), expiresAt: data.expiresAt });
+    } catch (err) {
+      setActionError(err);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const revoke = async (inv: StaffInvitation) => {
     const ok = await confirm({
       title: 'Withdraw this invitation?',
@@ -194,6 +220,14 @@ export default function StaffSection() {
         <h3 className="font-medium text-gray-900">People who can sign in</h3>
         <ErrorAlert error={actionError} className="mt-3" />
         {actionMessage && <SuccessAlert className="mt-3">{actionMessage}</SuccessAlert>}
+        {resetLink && (
+          <div className="mt-3 rounded-md border border-blue-200 bg-blue-50 p-4">
+            <CopyableText label={`Password reset link for ${resetLink.name} (works once, for one day)`} value={resetLink.link} />
+            <button type="button" onClick={() => setResetLink(null)} className="mt-2 text-sm text-gray-600 underline">
+              Hide this link
+            </button>
+          </div>
+        )}
         {staffError ? (
           <ErrorAlert error={staffError} onRetry={loadStaff} className="mt-3" />
         ) : staff === null ? (
@@ -247,6 +281,11 @@ export default function StaffSection() {
                               </option>
                             ))}
                           </select>
+                          {member.isActive && (
+                            <button type="button" disabled={busy} onClick={() => makeResetLink(member)} className="btn btn-secondary whitespace-nowrap disabled:opacity-50">
+                              Reset password
+                            </button>
+                          )}
                           {member.isActive ? (
                             <button type="button" disabled={busy} onClick={() => deactivate(member)} className="btn btn-secondary whitespace-nowrap text-red-700 disabled:opacity-50">
                               Turn off access

@@ -108,7 +108,7 @@ export default function ImportPage() {
   };
 
   // Rows that will be imported but have no minister in the file need the minister typed here
-  const rowsNeedingMinister = preview ? preview.data.filter((r) => r.willImport && !(r as { minister?: string | null }).minister).length : 0;
+  const rowsNeedingMinister = preview ? preview.data.filter((r) => r.willImport && !r.minister).length : 0;
   const ministerMissing = rowsNeedingMinister > 0 && !minister.trim();
 
   let disabledReason: string | null = null;
@@ -136,6 +136,9 @@ export default function ImportPage() {
       setResult(data);
       setResultType(sacramentType);
       setPreview(null);
+      // The file is done; choosing it again would only find entries already added
+      setFile(null);
+      if (fileInput.current) fileInput.current.value = '';
     } catch (err) {
       setError(err);
     } finally {

@@ -189,6 +189,8 @@ export interface ImportPreviewRow {
   dateOfBirth: string | null;
   sacramentDate: string | null;
   entryNumber: string | null;
+  /** Minister from the file, when it has a Minister column */
+  minister: string | null;
   errors: string[];
   warnings: string[];
   existingPersonId: string | null;
