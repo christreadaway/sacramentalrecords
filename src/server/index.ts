@@ -9,6 +9,7 @@ import { APP_VERSION, CORS_ORIGINS, DB_PATH, IS_PRODUCTION, LOG_DIR, PORT } from
 import db, { schemaResult } from './db/index.js';
 import { logger, pruneOldLogs, serializeError } from './lib/logger.js';
 import { HttpError } from './lib/http.js';
+import { startBackupSchedule, stopBackupSchedule } from './lib/backup.js';
 import { AuthRequest, authRequired } from './middleware/auth.js';
 
 import authRouter from './routes/auth.js';
@@ -205,10 +206,12 @@ const server = app.listen(PORT, () => {
   if (!process.env.SRMS_QUIET) {
     console.log(`\n  Sacramental Records server listening on http://localhost:${PORT}\n  Logs: ${LOG_DIR}\n`);
   }
+  startBackupSchedule();
 });
 
 function shutdown(signal: string) {
   logger.info('server stopping', { signal });
+  stopBackupSchedule();
   server.close(() => {
     try {
       db.close();

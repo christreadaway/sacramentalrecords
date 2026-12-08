@@ -105,6 +105,8 @@ export type AuditAction =
   | 'login_failed'
   | 'invite'
   | 'deactivate'
+  | 'reactivate'
+  | 'revoke'
   | 'backup';
 
 /**
