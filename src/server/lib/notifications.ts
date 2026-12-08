@@ -3,7 +3,7 @@
 // Canon Law (c. 535 §2, c. 1122) requires the baptismal register to be annotated with
 // confirmation, marriage, and a declaration of nullity. Many dioceses also ask for a
 // notice of death. First Communion is not a required notation, so no notice is created.
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID as uuidv4 } from 'crypto';
 import db from '../db/index.js';
 
 export const NOTIFIABLE_SACRAMENTS = ['confirmation', 'marriage', 'death'] as const;

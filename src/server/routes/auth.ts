@@ -7,7 +7,7 @@
 //   - Free email domains (gmail.com etc.) never identify or claim a parish.
 //   - Sign-in and registration are rate limited; failed sign-ins are audited.
 import { Router, Response } from 'express';
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID as uuidv4 } from 'crypto';
 import bcrypt from 'bcryptjs';
 import db from '../db/index.js';
 import {

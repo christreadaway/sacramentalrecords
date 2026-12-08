@@ -6,7 +6,7 @@
 // failure undoes the entire import so nothing is half-written.
 import { Router, Response } from 'express';
 import multer from 'multer';
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID as uuidv4 } from 'crypto';
 import db from '../db/index.js';
 import type { AuthRequest } from '../middleware/auth.js';
 import { MINISTER_TYPES, REGISTER_TYPES } from '../db/schema.js';
@@ -198,8 +198,8 @@ function planImport(buffer: Buffer, type: RegisterType, parishId: string, parish
     if (row.entryNumber) {
       const firstUse = seenEntryNumbers.get(row.entryNumber);
       if (firstUse) errors.push(`Entry number ${row.entryNumber} is also used on row ${firstUse}`);
-      else if (isEntryNumberTaken(parishId, row.entryNumber)) {
-        errors.push(`Entry number ${row.entryNumber} is already used in your registers`);
+      else if (isEntryNumberTaken(parishId, type, row.entryNumber)) {
+        errors.push(`Entry number ${row.entryNumber} is already used in this register`);
       } else seenEntryNumbers.set(row.entryNumber, row.rowNumber);
     }
 

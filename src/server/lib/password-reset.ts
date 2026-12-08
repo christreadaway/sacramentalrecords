@@ -5,7 +5,7 @@
 // Only a hash of the token is stored, so a copy of the database cannot be used to reset
 // anyone's password.
 import crypto from 'crypto';
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID as uuidv4 } from 'crypto';
 import db from '../db/index.js';
 
 export const RESET_LINK_HOURS = 24;

@@ -19,6 +19,7 @@ import RecordRequests from './pages/RecordRequests';
 import DocumentUpload from './pages/DocumentUpload';
 import ReviewQueue from './pages/ReviewQueue';
 import Help from './pages/Help';
+import ChangeHistory from './pages/ChangeHistory';
 import NotFound from './pages/NotFound';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
@@ -123,6 +124,7 @@ function App() {
 
         {/* Help and problem reports */}
         <Route path="help" element={<Help />} />
+        <Route path="history" element={<ChangeHistory />} />
 
         {/* Unknown addresses */}
         <Route path="*" element={<NotFound />} />

@@ -2,7 +2,7 @@
 // Only an administrator can change who has access. There is always at least one
 // active administrator per parish, so a parish can never lock itself out.
 import { Router, Response } from 'express';
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID as uuidv4 } from 'crypto';
 import crypto from 'crypto';
 import db from '../db/index.js';
 import { AuthRequest, requireRole, UserRole } from '../middleware/auth.js';

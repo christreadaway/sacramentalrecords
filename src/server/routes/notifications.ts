@@ -13,7 +13,7 @@
 //   sent/received -> recorded   receiver (writes the notation on its own person record),
 //                               or the sender for a paper notice the other parish confirmed by mail
 import { Router, Response } from 'express';
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID as uuidv4 } from 'crypto';
 import db from '../db/index.js';
 import type { AuthRequest, AuthUser } from '../middleware/auth.js';
 import {

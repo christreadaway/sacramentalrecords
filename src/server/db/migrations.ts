@@ -148,8 +148,18 @@ function migrateV1toV2(db: DB) {
   }
 }
 
+/**
+ * Version 2 to version 3: entry numbers are unique per register instead of per parish,
+ * so a historical book number like "101" can be used in more than one register.
+ * Only an index changes; no rows are touched.
+ */
+function migrateV2toV3(db: DB) {
+  db.exec('DROP INDEX IF EXISTS idx_events_parish_entry');
+}
+
 const STEPS: Record<number, (db: DB) => void> = {
   1: migrateV1toV2, // upgrades a version 1 database to version 2
+  2: migrateV2toV3, // per-register entry numbers
 };
 
 function ensureUniqueEntryIndex(db: DB) {

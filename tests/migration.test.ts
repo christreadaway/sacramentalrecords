@@ -103,3 +103,19 @@ test('a brand-new database is created at the current version', async () => {
   assert.equal(db.pragma('user_version', { simple: true }), SCHEMA_VERSION);
   db.close();
 });
+
+test('version 2 to 3: entry numbers become unique per register, not per parish', async () => {
+  const { initializeSchema } = await import('../src/server/db/migrations.js');
+  const db = new Database(path.join(dir, 'v2.db'));
+  initializeSchema(db, path.join(dir, 'backups'));
+  // Recreate the version 2 state: the old parish-wide index and version number
+  db.exec('DROP INDEX IF EXISTS idx_events_parish_register_entry');
+  db.exec('CREATE UNIQUE INDEX idx_events_parish_entry ON sacramental_events(parish_id, entry_number)');
+  db.pragma('user_version = 2');
+  const result = initializeSchema(db, path.join(dir, 'backups'));
+  assert.equal(result.fromVersion, 2);
+  const names = (db.prepare(`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'sacramental_events'`).all() as any[]).map((r) => r.name);
+  assert.ok(!names.includes('idx_events_parish_entry'));
+  assert.ok(names.includes('idx_events_parish_register_entry'));
+  db.close();
+});

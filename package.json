@@ -12,7 +12,9 @@
     "build:server": "tsc -p tsconfig.server.json",
     "build:client": "vite build",
     "start": "node dist/server/index.js",
-    "db:seed": "tsx src/server/db/seed.ts"
+    "db:seed": "tsx src/server/db/seed.ts",
+    "test": "node --import tsx --test --test-concurrency=4 tests/*.test.ts",
+    "reset-password": "tsx src/server/db/reset-password.ts"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
@@ -24,7 +26,6 @@
     "pdf-parse": "^2.4.5",
     "pdfkit": "^0.15.0",
     "tesseract.js": "^7.0.0",
-    "uuid": "^9.0.1",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
@@ -38,17 +39,16 @@
     "@types/pdfkit": "^0.13.4",
     "@types/react": "^18.2.48",
     "@types/react-dom": "^18.2.18",
-    "@types/uuid": "^9.0.7",
     "@vitejs/plugin-react": "^4.2.1",
     "autoprefixer": "^10.4.17",
     "concurrently": "^8.2.2",
     "postcss": "^8.4.33",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
-    "react-router-dom": "^6.21.3",
+    "react-router-dom": "^7.18.7",
     "tailwindcss": "^3.4.1",
     "tsx": "^4.7.0",
     "typescript": "^5.3.3",
-    "vite": "^5.0.12"
+    "vite": "^6.4.6"
   }
 }

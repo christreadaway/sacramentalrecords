@@ -2,7 +2,7 @@
 // Every query is scoped to the signed-in user's parish (persons.parish_id); another
 // parish's records answer 404, so their existence is never revealed.
 import { Router, Response } from 'express';
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID as uuidv4 } from 'crypto';
 import db from '../db/index.js';
 import { MINISTER_TYPES } from '../db/schema.js';
 import type { AuthRequest } from '../middleware/auth.js';

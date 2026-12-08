@@ -6,7 +6,7 @@
 // insert never uses up a number. Notices to other parishes are created in that same
 // transaction through lib/notifications.ts.
 import { Router, Response } from 'express';
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID as uuidv4 } from 'crypto';
 import db from '../db/index.js';
 import { MINISTER_TYPES, REGISTER_TYPES, SACRAMENT_TYPES } from '../db/schema.js';
 import type { AuthRequest, AuthUser } from '../middleware/auth.js';
@@ -312,7 +312,7 @@ function createEntry(user: AuthUser, person: any, input: EventInput) {
   assertNotAlreadyRecorded(person, input.sacramentType);
   let entryNumber: string;
   if (input.entryNumber) {
-    assertEntryNumberFree(user.parishId, input.entryNumber);
+    assertEntryNumberFree(user.parishId, input.sacramentType, input.entryNumber);
     entryNumber = input.entryNumber;
   } else {
     entryNumber = nextEntryNumber(user.parishId, input.sacramentType, input.date);
@@ -537,7 +537,7 @@ router.put(
     if (has('remarks')) next.remarks = optionalString(body.remarks, 'Remarks', 5000);
     if (has('entryNumber')) {
       next.entry_number = requiredString(body.entryNumber, 'Entry number', 50);
-      if (next.entry_number !== existing.entry_number) assertEntryNumberFree(user.parishId, next.entry_number, existing.id);
+      if (next.entry_number !== existing.entry_number) assertEntryNumberFree(user.parishId, existing.sacrament_type, next.entry_number, existing.id);
     }
 
     const date = next.date ?? existing.date;

@@ -1,8 +1,9 @@
 // Register numbering, parish-scoped lookups, and the audit trail.
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID as uuidv4 } from 'crypto';
 import db from '../db/index.js';
 import { conflict, notFound } from './http.js';
 import type { AuthUser } from '../middleware/auth.js';
+import { REGISTER_OF_SQL } from '../db/schema.js';
 
 export const REGISTER_PREFIX: Record<string, string> = {
   baptism: 'BAP',
@@ -23,18 +24,31 @@ export function entryOrderSql(column = 'se.entry_number'): string {
   return `${prefix}, CAST(substr(${column}, length(${prefix}) + 1) AS INTEGER), ${column}`;
 }
 
-export function isEntryNumberTaken(parishId: string, entryNumber: string, excludeEventId?: string): boolean {
+const REGISTER_LABEL: Record<string, string> = {
+  baptism: 'Baptism',
+  first_communion: 'First Communion',
+  confirmation: 'Confirmation',
+  marriage: 'Marriage',
+  death: 'Death',
+};
+
+/** Is this entry number already used in the same register (each book numbers its own entries)? */
+export function isEntryNumberTaken(parishId: string, sacramentType: string, entryNumber: string, excludeEventId?: string): boolean {
+  const params: string[] = [parishId, entryNumber, registerTypeFor(sacramentType)];
+  if (excludeEventId) params.push(excludeEventId);
   const row = db
     .prepare(
-      `SELECT id FROM sacramental_events WHERE parish_id = ? AND entry_number = ? ${excludeEventId ? 'AND id != ?' : ''} LIMIT 1`
+      `SELECT id FROM sacramental_events
+       WHERE parish_id = ? AND entry_number = ? AND ${REGISTER_OF_SQL} = ? ${excludeEventId ? 'AND id != ?' : ''} LIMIT 1`
     )
-    .get(...([parishId, entryNumber, excludeEventId].filter((v) => v !== undefined) as string[]));
+    .get(...params);
   return !!row;
 }
 
-export function assertEntryNumberFree(parishId: string, entryNumber: string, excludeEventId?: string) {
-  if (isEntryNumberTaken(parishId, entryNumber, excludeEventId)) {
-    throw conflict(`Entry number ${entryNumber} is already used in this parish's registers`);
+export function assertEntryNumberFree(parishId: string, sacramentType: string, entryNumber: string, excludeEventId?: string) {
+  if (isEntryNumberTaken(parishId, sacramentType, entryNumber, excludeEventId)) {
+    const register = REGISTER_LABEL[registerTypeFor(sacramentType)] || 'this';
+    throw conflict(`Entry number ${entryNumber} is already used in your ${register} register`);
   }
 }
 
@@ -70,7 +84,7 @@ export function nextEntryNumber(parishId: string, sacramentType: string, eventDa
 
   let next = row.current_number + 1;
   let candidate = `${prefix}${String(next).padStart(3, '0')}`;
-  while (isEntryNumberTaken(parishId, candidate)) {
+  while (isEntryNumberTaken(parishId, sacramentType, candidate)) {
     next += 1;
     candidate = `${prefix}${String(next).padStart(3, '0')}`;
   }

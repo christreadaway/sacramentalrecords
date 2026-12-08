@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../utils/api';
+import { useAuth } from '../contexts/AuthContext';
 import { formatDate } from '../utils/dates';
 import { ErrorAlert, LoadingState, WarningAlert, sacramentLabel } from '../components/ui';
 import { NOTICE_STATUS_BADGE, REGISTER_TITLES, noticeStatusLabel } from '../components/records/labels';
@@ -41,6 +42,9 @@ function NoticeItem({ notice, direction }: { notice: Notification; direction: 'o
 }
 
 export default function Dashboard() {
+  const { user } = useAuth();
+  // Backup status is for administrators and pastors; secretaries cannot act on it
+  const canSeeBackup = user?.role === 'admin' || user?.role === 'pastor';
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
@@ -58,12 +62,13 @@ export default function Dashboard() {
 
   useEffect(() => {
     load();
-    // The reminder is a nicety: if it cannot be checked (or this user may not see it), say nothing
+    if (!canSeeBackup) return;
+    // The reminder is a nicety: if it cannot be checked, say nothing
     api
       .getBackupStatus()
       .then((status: BackupStatus) => setBackup(status))
       .catch(() => setBackup(null));
-  }, [load]);
+  }, [load, canSeeBackup]);
 
   if (loading && !stats) return <LoadingState label="Loading the dashboard..." />;
 

@@ -8,7 +8,7 @@ import { Router, Response } from 'express';
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID as uuidv4 } from 'crypto';
 import db from '../db/index.js';
 import { UPLOAD_DIR } from '../config.js';
 import { AuthRequest, requireRole } from '../middleware/auth.js';
@@ -840,7 +840,7 @@ router.post(
 
       let entryNumber: string;
       if (manualEntryNumber) {
-        assertEntryNumberFree(parishId, manualEntryNumber);
+        assertEntryNumberFree(parishId, type, manualEntryNumber);
         entryNumber = manualEntryNumber;
       } else {
         entryNumber = nextEntryNumber(parishId, type, date);

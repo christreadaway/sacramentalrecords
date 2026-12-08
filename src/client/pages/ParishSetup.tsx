@@ -26,7 +26,7 @@ function Section({ id, title, children }: { id: string; title: string; children:
 }
 
 export default function ParishSetup() {
-  const { parish, isAdmin } = useAuth();
+  const { parish, isAdmin, user } = useAuth();
   const location = useLocation();
 
   // /settings#backups (from the Help page) scrolls to that section
@@ -57,6 +57,13 @@ export default function ParishSetup() {
               </a>
             </li>
           ))}
+          {(isAdmin || user?.role === 'pastor') && (
+            <li>
+              <Link to="/history" className="text-church-navy hover:underline">
+                Change history
+              </Link>
+            </li>
+          )}
           <li>
             <Link to="/help" className="text-church-navy hover:underline">
               Help

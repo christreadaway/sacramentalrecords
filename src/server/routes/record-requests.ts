@@ -1,7 +1,7 @@
 // Record requests between parishes ("please send us the baptismal record for ...")
 // and invitations for other parishes to join the platform.
 import { Router, Response } from 'express';
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID as uuidv4 } from 'crypto';
 import crypto from 'crypto';
 import db from '../db/index.js';
 import { AuthRequest, extractDomain, isPublicEmailDomain } from '../middleware/auth.js';

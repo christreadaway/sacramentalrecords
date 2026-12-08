@@ -7,7 +7,7 @@
 // When you change the schema: bump SCHEMA_VERSION, update LATEST_SCHEMA, and add the
 // matching upgrade step to migrations.ts. Both paths are covered by the test suite.
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export const SACRAMENT_TYPES = [
   'baptism',
@@ -55,10 +55,14 @@ CREATE INDEX IF NOT EXISTS idx_ocr_review_queue_status ON ocr_review_queue(statu
 CREATE INDEX IF NOT EXISTS idx_ocr_review_queue_register ON ocr_review_queue(register_type);
 `;
 
-// Entry numbers must be unique within a parish. Created separately because an
+// Entry numbers are unique within one register of one parish. Each paper book has its own
+// numbering, so "101" can appear in both the Baptism and the Confirmation register.
+// Professions of faith are entered in the Baptism register. Created separately because an
 // upgraded database could already hold duplicates (see migrations.ts).
+export const REGISTER_OF_SQL = `(CASE WHEN sacrament_type = 'profession_of_faith' THEN 'baptism' ELSE sacrament_type END)`;
 export const UNIQUE_ENTRY_INDEX = `
-CREATE UNIQUE INDEX IF NOT EXISTS idx_events_parish_entry ON sacramental_events(parish_id, entry_number);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_events_parish_register_entry
+  ON sacramental_events(parish_id, ${REGISTER_OF_SQL}, entry_number);
 `;
 
 export const PERSONS_TABLE = `

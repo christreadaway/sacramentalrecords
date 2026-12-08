@@ -119,6 +119,13 @@ test('entry numbers: per parish, by year of the sacrament, sequential, and uniqu
   const p5 = await createPerson(A.token, { firstName: 'Manual', lastName: 'Taken' });
   const taken = await s.call('POST', '/sacraments', { personId: p5.id, sacramentType: 'baptism', date: '1950-01-02', entryNumber: 'Vol 3 p 12 no 7', ...clergy }, A.token);
   assert.equal(taken.status, 409);
+  // Each paper book numbers its own entries: the same number is fine in another register
+  const otherBook = await s.call('POST', '/sacraments', { personId: p5.id, sacramentType: 'first_communion', date: '1958-05-01', entryNumber: 'Vol 3 p 12 no 7', ...clergy }, A.token);
+  assert.equal(otherBook.status, 201, JSON.stringify(otherBook.body));
+  // A profession of faith shares the Baptism register's numbering
+  const p6 = await createPerson(A.token, { firstName: 'Received', lastName: 'Convert' });
+  const pof = await s.call('POST', '/sacraments', { personId: p6.id, sacramentType: 'profession_of_faith', date: '1960-04-01', entryNumber: 'Vol 3 p 12 no 7', ...clergy }, A.token);
+  assert.equal(pof.status, 409);
 });
 
 test('register order is numeric (2 before 10)', async () => {
@@ -268,6 +275,17 @@ test('register entries can be corrected and annotated, with an audit trail', asy
   assert.equal((await s.call('POST', `/sacraments/${e.body.id}/annotate`, {}, A.token)).status, 400);
   const audit = await s.call('GET', `/admin/audit?entityId=${e.body.id}`, undefined, A.token);
   assert.ok(audit.body.data.length >= 2);
+  const correction = audit.body.data.find((x: any) => x.action === 'update');
+  assert.ok(correction, 'the correction is in the history');
+  assert.equal(correction.personName, 'Correct Me');
+  // One person's whole history: their record and every entry
+  const forPerson = await s.call('GET', `/admin/audit?personId=${p.id}`, undefined, A.token);
+  const kinds = new Set(forPerson.body.data.map((x: any) => `${x.entityType}:${x.action}`));
+  for (const k of ['person:create', 'sacramental_event:create', 'sacramental_event:update', 'sacramental_event:annotate']) {
+    assert.ok(kinds.has(k), `history includes ${k}`);
+  }
+  const other = await s.call('GET', `/admin/audit?personId=${p.id}`, undefined, B.token);
+  assert.equal(other.body.total, 0, 'another parish sees none of it');
 });
 
 test('PDFs: certificate, register, and notification letter are real PDFs', async () => {

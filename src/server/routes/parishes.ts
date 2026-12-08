@@ -5,7 +5,7 @@
 // - /our-parish is the signed-in user's parish. Only its administrator may change it, and
 //   nobody can change another parish's details.
 import { Router, Response } from 'express';
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID as uuidv4 } from 'crypto';
 import db from '../db/index.js';
 import type { AuthRequest } from '../middleware/auth.js';
 import { requireRole } from '../middleware/auth.js';

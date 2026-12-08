@@ -173,7 +173,9 @@ export const api = {
   // ---------------------------------------------------------------- admin: backup, audit, logs
   getBackupStatus: () => request('GET', '/admin/backup/status'),
   downloadBackup: () => downloadFile('/admin/backup', 'sacramental-records-backup.db'),
-  getAuditTrail: (params: { entityType?: string; entityId?: string; page?: number; limit?: number } = {}) =>
+  getAuditTrail: (
+    params: { entityType?: string; entityId?: string; personId?: string; action?: string; page?: number; limit?: number } = {}
+  ) =>
     request('GET', `/admin/audit${qs(params)}`),
   getServerInfo: () => request('GET', '/logs/info'),
   getRecentServerLogs: (limit = 100) => request('GET', `/logs/recent${qs({ limit })}`),

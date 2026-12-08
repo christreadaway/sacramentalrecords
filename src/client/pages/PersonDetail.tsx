@@ -309,6 +309,11 @@ export default function PersonDetail() {
                   {certificateBusy ? 'Preparing certificate...' : 'Download baptismal certificate (with notations)'}
                 </button>
               )}
+              {(user?.role === 'admin' || user?.role === 'pastor') && (
+                <Link to={`/history?personId=${person.id}`} className="block rounded-md bg-gray-50 px-3 py-2 text-sm hover:bg-gray-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-church-navy">
+                  See the change history for this person
+                </Link>
+              )}
             </div>
           </section>
 

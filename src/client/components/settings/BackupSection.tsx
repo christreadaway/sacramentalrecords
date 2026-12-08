@@ -8,7 +8,8 @@ import { ErrorAlert, LoadingState, SuccessAlert, WarningAlert } from '../ui';
 import type { BackupStatus } from '../../types';
 
 export default function BackupSection() {
-  const { isAdmin } = useAuth();
+  const { isAdmin, user } = useAuth();
+  const canSeeStatus = isAdmin || user?.role === 'pastor';
   const [status, setStatus] = useState<BackupStatus | null>(null);
   const [statusLoading, setStatusLoading] = useState(true);
   const [statusError, setStatusError] = useState<unknown>(null);
@@ -18,6 +19,12 @@ export default function BackupSection() {
   const [downloaded, setDownloaded] = useState(false);
 
   const loadStatus = useCallback(() => {
+    if (!canSeeStatus) {
+      // Only administrators and pastors can see backup status
+      setStatusHidden(true);
+      setStatusLoading(false);
+      return;
+    }
     setStatusLoading(true);
     setStatusError(null);
     api
@@ -29,7 +36,7 @@ export default function BackupSection() {
         else setStatusError(err);
       })
       .finally(() => setStatusLoading(false));
-  }, []);
+  }, [canSeeStatus]);
 
   useEffect(loadStatus, [loadStatus]);
 

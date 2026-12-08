@@ -5,7 +5,7 @@
 //
 // The seed refuses to touch a database that already holds records unless --reset is given,
 // so it can never wipe a parish's real registers by accident.
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID as uuidv4 } from 'crypto';
 import bcrypt from 'bcryptjs';
 import path from 'path';
 import fs from 'fs';

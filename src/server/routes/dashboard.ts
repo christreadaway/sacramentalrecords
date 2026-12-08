@@ -44,7 +44,7 @@ router.get(
         `SELECT se.*, ${EVENT_PERSON_COLUMNS}
          FROM sacramental_events se JOIN persons p ON p.id = se.person_id
          WHERE se.parish_id = ? AND se.created_at >= datetime('now', '-30 days')
-         ORDER BY se.created_at DESC
+         ORDER BY se.created_at DESC, se.rowid DESC
          LIMIT 10`
       )
       .all(parishId);

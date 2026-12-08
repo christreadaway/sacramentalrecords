@@ -53,6 +53,8 @@ router.get('/audit', requireRole('admin', 'pastor'), (req: AuthRequest, res: Res
   const entityType = optionalString(req.query.entityType, 'Entity type', 50);
   const entityId = optionalString(req.query.entityId, 'Entity id', 100);
   const action = optionalString(req.query.action, 'Action', 50);
+  // Everything about one person: their record and every one of their register entries
+  const personId = optionalString(req.query.personId, 'Person', 100);
 
   const where = ['a.parish_id = ?'];
   const params: unknown[] = [req.user!.parishId];
@@ -68,12 +70,23 @@ router.get('/audit', requireRole('admin', 'pastor'), (req: AuthRequest, res: Res
     where.push('a.action = ?');
     params.push(action);
   }
+  if (personId) {
+    where.push(`(a.entity_id = ? OR a.entity_id IN (SELECT id FROM sacramental_events WHERE person_id = ? AND parish_id = ?))`);
+    params.push(personId, personId, req.user!.parishId);
+  }
   const whereSql = where.join(' AND ');
   const total = (db.prepare(`SELECT COUNT(*) AS c FROM audit_logs a WHERE ${whereSql}`).get(...params) as any).c;
   const rows = db
     .prepare(
-      `SELECT a.*, u.first_name, u.last_name, u.email
-       FROM audit_logs a LEFT JOIN users u ON a.user_id = u.id
+      `SELECT a.*, u.first_name, u.last_name, u.email,
+         se.sacrament_type AS subject_sacrament, se.entry_number AS subject_entry,
+         COALESCE(p.id, sp.id) AS subject_person_id,
+         COALESCE(p.first_name || ' ' || p.last_name, sp.first_name || ' ' || sp.last_name) AS subject_person_name
+       FROM audit_logs a
+       LEFT JOIN users u ON a.user_id = u.id
+       LEFT JOIN persons p ON a.entity_type = 'person' AND p.id = a.entity_id AND p.parish_id = a.parish_id
+       LEFT JOIN sacramental_events se ON a.entity_type = 'sacramental_event' AND se.id = a.entity_id AND se.parish_id = a.parish_id
+       LEFT JOIN persons sp ON sp.id = se.person_id AND sp.parish_id = a.parish_id
        WHERE ${whereSql}
        ORDER BY a.created_at DESC, a.rowid DESC LIMIT ? OFFSET ?`
     )
@@ -90,6 +103,10 @@ router.get('/audit', requireRole('admin', 'pastor'), (req: AuthRequest, res: Res
       userId: r.user_id,
       userName: r.first_name ? `${r.first_name} ${r.last_name}` : null,
       userEmail: r.email ?? null,
+      personId: r.subject_person_id ?? null,
+      personName: r.subject_person_name ?? null,
+      sacramentType: r.subject_sacrament ?? null,
+      entryNumber: r.subject_entry ?? null,
       createdAt: r.created_at,
     })),
     total,
