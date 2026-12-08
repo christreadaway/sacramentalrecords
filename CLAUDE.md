@@ -34,12 +34,37 @@ Digital sacramental records management system (SRMS) for Catholic parishes. Repl
 - Dashboard with parish stats and pending notifications
 
 ## Running Locally
+Install packages through Socket Firewall (`sfw`), never plain `npm install`. One-time setup is `npm install -g sfw`.
 ```
-npm install
+cd ~/sacramentalrecords
+sfw npm install
 npm run db:seed
 npm run dev
 ```
-Opens at http://localhost:5173
+Opens at http://localhost:5173. Demo users (password `sacraments123`, all fictional) are admin@parish-a.example.org, secretary@parish-a.example.org, and admin@parish-b.example.org (a second parish, for cross-parish notices).
+- `npm run db:seed -- --reset` wipes and reseeds (backs the database up first)
+- `npm test` runs the automated suite (each test file starts its own server on a throwaway database in the OS temp folder)
+- `npm run build` then `JWT_SECRET=<48+ random chars> NODE_ENV=production npm start` for production on port 3000
+- `npm run reset-password -- someone@example.org` prints a one-time reset link (for a locked-out administrator)
+
+## Where Data Lives (never commit any of it; all are gitignored)
+- `data/srms.db` database (`SRMS_DATA_DIR` moves it), `data/uploads/documents/` scanned pages
+- `backups/auto-*.db` daily automatic backups (newest 14), `backups/pre-upgrade-*.db` before schema upgrades
+- `logs/srms-YYYY-MM-DD.log` JSON-lines logs, 30 days, no personal data
+
+## Debugging and Logging
+- Server logger is `src/server/lib/logger.ts`. Every request gets a request id (shown to users as "Reference"). Never log names, dates, search terms, or request bodies; log ids, routes, counts, statuses.
+- Client logger is `src/client/utils/logger.ts` (ring buffer, errors beaconed to `/api/logs/client`).
+- The user can copy a debug report from Help (Copy debug report) and paste it here. Admins' reports include recent server log entries.
+
+## Code Rules (keep these true)
+- Every query on persons, sacramental_events, notifications, audit_logs, document_uploads is scoped by `req.user.parishId`. Cross-parish access returns 404. `tests/isolation.test.ts` guards this.
+- Wrap async handlers in `asyncHandler`; throw `HttpError` helpers from `lib/http.ts`; never `res.status(500)` by hand.
+- Entry numbers come from `nextEntryNumber()` inside the same `db.transaction` as the insert.
+- Dates are YYYY-MM-DD calendar dates. On the client use `utils/dates.ts`; never `new Date('YYYY-MM-DD').toLocale...` (shifts a day in the Americas).
+- Schema changes: bump `SCHEMA_VERSION`, update `LATEST_SCHEMA`, add a migration step in `db/migrations.ts`, extend `tests/migration.test.ts`.
+- All API calls from the client go through `src/client/utils/api.ts`.
+- User-facing text is plain and warm, with no em dashes.
 
 ## Git Branch Strategy
 - Claude Code creates new branch per session
@@ -69,7 +94,7 @@ git push
 - Top 3 next steps for the next session
 
 ---
-Last Updated: February 16, 2026
+Last Updated: December 8, 2026
 
 
 ## Branch Rules

@@ -1,5 +1,5 @@
 # Sacramental Records Management System - Product Specification
-**Version:** 2.0 | **Last Updated:** 2026-03-25
+**Version:** 2.1 | **Last Updated:** 2026-12-08
 
 ---
 
@@ -38,7 +38,9 @@ A digital sacramental records platform that replaces the five physical register 
 ### Cross-Parish Notification System
 - **Outgoing:** Automatic notification when sacrament recorded for someone registered elsewhere
 - **Incoming:** Receive and process notifications from other parishes
-- **Status Workflow:** Pending -> Sent -> Received -> Recorded -> Verified
+- **Status Workflow:** Pending -> Sent -> Received -> Recorded (enforced in order; only the sending parish sends, only the receiving parish receives and records)
+- **Who gets notices:** Confirmation, marriage (both spouses), death, and declarations of nullity notify the parish of baptism. First Communion does not.
+- **Paper notices:** A notice that arrives by mail can be logged and recorded against a local person, which adds a dated notation to their record
 - **Letter Generation:** PDF notification letters in standard diocesan format
 
 ### Document Scanning & OCR (NEW - v2.0)
@@ -67,16 +69,30 @@ A digital sacramental records platform that replaces the five physical register 
 - **Database:** SQLite (portable, no separate server)
 - **PDF:** PDFKit for certificate and letter generation
 - **OCR:** Tesseract.js for optical character recognition
-- **Image Processing:** Sharp for image manipulation
-- **PDF Parsing:** pdf-lib, pdf-parse for document handling
+- **PDF Parsing:** pdf-parse (text layer and page images of scanned PDFs)
+- **Spreadsheets:** SheetJS (from its maintained CDN build)
+- **Tests:** node:test with a real server on a throwaway database (`npm test`)
 - **Port:** localhost:5173 (frontend), localhost:3000 (backend)
 
-## 6. Data & Privacy
+## 6. Data, Privacy, and Security
 - **Extreme Sensitivity** - Sacramental records contain PII (names, dates, family relationships)
 - **Parish-Owned Data** - Records belong to the parish, not the software
-- **Local-First** - SQLite database stays on parish computer
-- **No Cloud (Phase 1)** - No external data transmission
-- **Future:** Encrypted cloud backup with parish-controlled keys
+- **Local-First** - SQLite database stays on the parish computer (or the diocese's server)
+- **Sign-in Required** - Every record, PDF, and report requires a signed-in staff member. Sessions last 12 hours and end after 30 minutes idle
+- **Parish Separation** - Every query is scoped to the user's parish. One install can serve several parishes without any of them seeing another's registers
+- **Joining a Parish** - Only by an invitation link from that parish's administrator, tied to the invited email. Free email domains never identify a parish
+- **Roles** - Secretary (keeps the registers), Pastor (also reads the audit trail and backup status), Administrator (also manages staff, parish details, and backups). A parish always keeps one active administrator
+- **Passwords** - At least 10 characters, bcrypt hashed, sign-in rate limited. Administrators make one-time reset links; `npm run reset-password` covers a locked-out administrator
+- **Audit Trail** - Every create, correction, notation, status change, export, sign-in, and backup is recorded with who and when. Corrections keep the previous values
+- **Backups** - Automatic daily server backups (newest 14 kept), a parish-only backup download for administrators with a 30 day reminder, and a full backup before any schema upgrade
+- **Logging** - JSON-lines log files with request ids and no personal data; a "Copy debug report" button for troubleshooting
+- **Future** - Encrypted off-site backup with parish-controlled keys, two-factor sign-in, diocese verification of new parishes
+
+### Register Rules
+- Entry numbers are YEAR-TYPE-NNN per parish, per register, by the year of the sacrament, assigned inside the save (a failed save uses no number) and unique within the parish. A historical book number can be typed instead
+- A new baptism entry records date and place of birth and at least one parent (canon 877). Historical entries with a book number are exempt
+- Baptism, First Communion, Confirmation, Death, and Profession of Faith are recorded once per person; corrections edit the existing entry
+- Recording a baptism or confirmation keeps the person record in step; baptismal certificates list every notation
 
 ## 7. Database Schema
 
@@ -94,36 +110,48 @@ A digital sacramental records platform that replaces the five physical register 
 
 ### Multi-Parish Tables
 - `parish_domains` - Email domain verification
-- `invitations` - Platform join invitations
+- `invitations` - Parish and staff invitations, and one-time password reset links (stored hashed)
 - `record_requests` - Cross-parish record requests
+- `register_sequences` - Next entry number per parish, register, and year
+
+Schema version is kept in SQLite `PRAGMA user_version` (currently 2). Upgrades run at startup, back up first, and never drop a row.
 
 ## 8. API Endpoints
+All endpoints except sign-in, registration, invitation and reset-link lookups, health, and the client error log require `Authorization: Bearer <token>`. Errors are always `{ error, requestId, details? }` with 400 validation, 401 not signed in, 403 role, 404 not found or another parish's record, 409 conflict.
+
+### Auth and Staff
+- `POST /api/auth/login`, `POST /api/auth/register` (new parish, or join with an invitation), `GET /api/auth/me`, `POST /api/auth/change-password`
+- `GET /api/auth/check-domain/:domain`, `GET /api/auth/invitation/:token`
+- `GET /api/auth/password-reset/:token`, `POST /api/auth/password-reset`
+- `GET /api/staff`; admin only `POST /api/staff/invitations`, `GET /api/staff/invitations`, `POST /api/staff/invitations/:id/revoke`, `PUT /api/staff/:id/role`, `POST /api/staff/:id/deactivate`, `POST /api/staff/:id/reactivate`, `POST /api/staff/:id/password-reset`
 
 ### Persons
-- `GET /api/persons` - List persons with search/pagination
-- `GET /api/persons/:id` - Get person with full history
-- `POST /api/persons` - Create person
-- `PUT /api/persons/:id` - Update person
+- `GET /api/persons?search&page&limit`, `GET /api/persons/duplicates`, `GET /api/persons/:id` (with events, related marriages, and notices)
+- `POST /api/persons`, `PUT /api/persons/:id` (partial), `DELETE /api/persons/:id` (only with no entries or notices)
 
 ### Sacraments
-- `GET /api/sacraments` - List events by type
-- `POST /api/sacraments` - Create event
-- `PUT /api/sacraments/:id` - Update event
+- `GET /api/sacraments`, `GET /api/sacraments/register/:type?year`, `GET /api/sacraments/:id`
+- `POST /api/sacraments`, `POST /api/sacraments/batch` (all or nothing), `PUT /api/sacraments/:id`
+- `POST /api/sacraments/:id/annotate`, `POST /api/sacraments/:id/annulment`
 
 ### Notifications
-- `GET /api/notifications` - List with filters
-- `POST /api/notifications/:id/send` - Mark as sent
-- `POST /api/notifications/:id/receive` - Mark as received
-- `POST /api/notifications/:id/record` - Mark as recorded
+- `GET /api/notifications?direction&status`, `GET /api/notifications/pending-count`, `GET /api/notifications/:id`
+- `POST /api/notifications/:id/send`, `/receive`, `/record` (optionally linking a local person), `POST /api/notifications/incoming` (log a paper notice)
 
-### Document Ingestion (NEW)
-- `GET /api/documents/uploads` - List document uploads
-- `POST /api/documents/uploads` - Upload new document
-- `POST /api/documents/uploads/:id/process` - Start OCR processing
-- `GET /api/documents/review-queue` - List items needing review
-- `PUT /api/documents/review-queue/:id` - Update corrections
-- `POST /api/documents/review-queue/:id/create-record` - Create person/event
-- `GET /api/documents/stats` - OCR queue statistics
+### Parishes, Dashboard, Export, Record Requests
+- `GET /api/parishes`, `POST /api/parishes` (directory entry), `GET|PUT /api/parishes/our-parish` (PUT admin only)
+- `GET /api/dashboard/stats`, `/quick-search`, `/register-years/:type`
+- `GET /api/export/certificate/:type/:personId`, `/notification-letter/:id`, `/register/:type/:year` (PDFs)
+- `GET|POST /api/record-requests`, `GET /api/record-requests/counts`, `/:id`, `/:id/fulfill|deny|cancel`, `POST /api/record-requests/invite`, `GET /api/record-requests/invitations/sent`
+
+### Import and Document Ingestion
+- `POST /api/import/preview`, `POST /api/import/execute`, `GET /api/import/template/:type`
+- `GET|POST /api/documents/uploads`, `GET|DELETE /api/documents/uploads/:id`, `POST /api/documents/uploads/:id/process`, `GET /api/documents/uploads/:id/file`, `GET /api/documents/uploads/:id/pages/:page/image`
+- `GET /api/documents/review-queue`, `GET|PUT /api/documents/review-queue/:id`, `POST /api/documents/review-queue/:id/create-record|skip|restore`, `GET /api/documents/stats`
+
+### Administration and Diagnostics
+- `GET /api/admin/backup` (admin, parish-only copy), `GET /api/admin/backup/status`, `GET /api/admin/audit` (admin or pastor)
+- `GET /api/health`, `POST /api/logs/client`, `GET /api/logs/info`, `GET /api/logs/recent` (admin)
 
 ## 9. Business Model
 - **Free for Individual Parishes** - Single parish installation
@@ -149,23 +177,26 @@ A digital sacramental records platform that replaces the five physical register 
 
 ## Development Status
 
-### Built (Production-Ready)
-- Complete full-stack application
-- All five register views
-- Person management with full sacramental history
-- Cross-parish notification workflow
-- PDF export for certificates and notifications
-- CSV/Excel batch import
-- Authentication system
-- Multi-parish networking (invitations, record requests)
-- Document scanning & OCR ingestion with review queue
+### Built and Tested (December 2026)
+- Full-stack application with sign-in on every route, parish separation, roles, staff invitations, and password reset links
+- All five register views, person records with full sacramental history, corrections, notations, and declarations of nullity
+- Cross-parish notices with an enforced workflow, paper notice logging, and PDF letters
+- PDF certificates (with notations), register pages, and notification letters with correct calendar dates
+- CSV/Excel batch import with exact counts
+- Scanned register books with text recognition and a review queue
+- Automatic and on-demand backups, audit trail, structured logging, and a debug report
+- Automated test suite (`npm test`) and a browser walkthrough of every screen
 
 ### Not Yet Built
-- Real-world user testing
-- Diocesan admin view
-- Cloud backup
-- Mobile-responsive improvements
-- OCR model fine-tuning for handwritten text
+- Real-world parish secretary testing
+- Email delivery of notices and invitations
+- Diocesan admin view and verification of new parishes
+- Encrypted off-site backup
+- Merging duplicate person records
+- Two-factor sign-in
+- Text recognition tuned for old handwriting and Latin
+
+See `docs/REVIEW_AND_PLAN.md` for the full review and plan of attack.
 
 ---
 
