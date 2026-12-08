@@ -35,19 +35,28 @@ app.disable('x-powered-by');
 // Request id + access log. Paths are logged without query strings because
 // query strings can carry search terms (names).
 // ---------------------------------------------------------------------------
+// Some routes carry a search term or a secret in the path itself; never log those parts.
+function redactPath(p: string): string {
+  return p
+    .replace(/^(\/api\/persons\/search\/).+$/, '$1[redacted]')
+    .replace(/^(\/api\/auth\/(?:invitation|check-domain)\/).+$/, '$1[redacted]');
+}
+
 app.use((req: AuthRequest, res: Response, next: NextFunction) => {
   const incoming = req.headers['x-request-id'];
   req.requestId = typeof incoming === 'string' && /^[\w-]{6,64}$/.test(incoming) ? incoming : crypto.randomUUID().slice(0, 8);
   res.setHeader('X-Request-Id', req.requestId);
   const started = process.hrtime.bigint();
+  // Captured now: routers rewrite req.url/req.path while handling the request
+  const requestPath = redactPath(req.originalUrl.split('?')[0]);
   res.on('finish', () => {
-    if (!req.path.startsWith('/api')) return;
+    if (!requestPath.startsWith('/api')) return;
     const ms = Number((process.hrtime.bigint() - started) / 1000000n);
     const level = res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info';
     logger[level]('request', {
       reqId: req.requestId,
       method: req.method,
-      path: req.baseUrl + req.path,
+      path: requestPath,
       status: res.statusCode,
       ms,
       userId: req.user?.id,

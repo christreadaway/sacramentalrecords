@@ -1,302 +1,356 @@
-import { Router, Request, Response } from 'express';
+// Cross-parish notices to the parish of baptism (Canon Law c. 535 §2).
+//
+// Who sees what:
+//   - The SENDING parish sees its own notices in every status ('outgoing').
+//   - The RECEIVING parish sees a notice once the sender has marked it sent ('incoming').
+//     It never gets the sender's person or register entry ids: everything it needs to
+//     find its baptismal entry is in eventDetails.
+//   - Nobody else can see a notice at all (404).
+//
+// Status workflow (409 for anything else):
+//   pending  -> sent      sender ("I mailed it" / "send it")
+//   sent     -> received  receiver
+//   sent/received -> recorded   receiver (writes the notation on its own person record),
+//                               or the sender for a paper notice the other parish confirmed by mail
+import { Router, Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import db from '../db/index.js';
+import type { AuthRequest, AuthUser } from '../middleware/auth.js';
+import {
+  asyncHandler,
+  badRequest,
+  conflict,
+  notFound,
+  oneOf,
+  optionalOneOf,
+  optionalString,
+  pagination,
+  requiredDate,
+  requiredString,
+  todayIso,
+} from '../lib/http.js';
+import { getOwnPersonRow, logAudit } from '../lib/registers.js';
+import {
+  NOTIFICATION_ITEM_SQL,
+  formatDateLong,
+  fullName,
+  mapNotificationItem,
+  parseDetails,
+  sacramentLabel,
+} from '../types/index.js';
 
 const router = Router();
 
-// Get all notifications with filtering
-router.get('/', (req: Request, res: Response) => {
-  try {
-    const { status, direction, page = '1', limit = '50' } = req.query;
-    const offset = (parseInt(page as string) - 1) * parseInt(limit as string);
+const STATUSES = ['pending', 'sent', 'received', 'recorded'] as const;
+const DIRECTIONS = ['outgoing', 'incoming'] as const;
+const INCOMING_TYPES = ['confirmation', 'marriage', 'death', 'annulment', 'first_communion', 'profession_of_faith'] as const;
+const INCOMING_DETAIL_KEYS = [
+  'church',
+  'minister',
+  'entryNumber',
+  'spouseName',
+  'confirmationName',
+  'marriageDate',
+  'tribunalReference',
+  'firstName',
+  'middleName',
+  'lastName',
+  'dateOfBirth',
+  'fatherName',
+  'motherMaidenName',
+  'baptismDate',
+  'baptismChurch',
+  'baptismEntryNumber',
+  'burialPlace',
+];
 
-    // Get our parish
-    const ourParish = db.prepare('SELECT * FROM parishes WHERE is_on_platform = 1 LIMIT 1').get() as any;
+/** Notices this parish may see: its own, and those sent to it. */
+const VISIBLE_SQL = `(n.sending_parish_id = ? OR (n.receiving_parish_id = ? AND n.status != 'pending'))`;
 
-    let query = `
-      SELECT n.*,
-        p.first_name, p.last_name,
-        sp.name as sending_parish_name,
-        rp.name as receiving_parish_full_name
-      FROM notifications n
-      JOIN persons p ON n.person_id = p.id
-      LEFT JOIN parishes sp ON n.sending_parish_id = sp.id
-      LEFT JOIN parishes rp ON n.receiving_parish_id = rp.id
-      WHERE 1=1
-    `;
-    let countQuery = `SELECT COUNT(*) as total FROM notifications n WHERE 1=1`;
-    const params: any[] = [];
+function loadItem(parishId: string, id: string) {
+  const row = db.prepare(`${NOTIFICATION_ITEM_SQL} WHERE n.id = ? AND ${VISIBLE_SQL}`).get(id, parishId, parishId);
+  if (!row) throw notFound('Notification');
+  return mapNotificationItem(row, parishId);
+}
 
+function loadVisibleRow(parishId: string, id: string): any {
+  const row = db.prepare(`SELECT n.* FROM notifications n WHERE n.id = ? AND ${VISIBLE_SQL}`).get(id, parishId, parishId);
+  if (!row) throw notFound('Notification');
+  return row;
+}
+
+function alreadyMessage(status: string): string {
+  return status === 'recorded' ? 'This notification was already recorded' : `This notification was already marked ${status}`;
+}
+
+function setStatus(user: AuthUser, row: any, status: string, extra: Record<string, unknown> = {}) {
+  const now = new Date().toISOString();
+  const columns: Record<string, unknown> = { status, ...extra };
+  if (status === 'sent') columns.date_sent = now;
+  if (status === 'received') columns.date_received = now;
+  if (status === 'recorded') {
+    columns.date_recorded = now;
+    if (!row.date_received && row.receiving_parish_id === user.parishId) columns.date_received = now;
+  }
+  const keys = Object.keys(columns);
+  db.prepare(`UPDATE notifications SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = datetime('now') WHERE id = ?`).run(
+    ...keys.map((k) => columns[k]),
+    row.id
+  );
+  logAudit(
+    user,
+    'notification',
+    row.id,
+    'status_change',
+    { status: row.status },
+    Object.fromEntries(keys.map((k) => [k, columns[k]]))
+  );
+}
+
+/** The dated margin notation written on the receiving parish's person record. */
+function notationText(row: any, senderName: string): string {
+  const d = parseDetails(row.event_details) as Record<string, any>;
+  const date = formatDateLong(row.event_date);
+  const where = d.church ? ` at ${d.church}` : '';
+  const entry = d.entryNumber ? ` (their entry ${d.entryNumber})` : '';
+  let text: string;
+  switch (row.sacrament_type) {
+    case 'confirmation':
+      text = `Confirmed on ${date}${where}${d.confirmationName ? `, taking the name ${d.confirmationName}` : ''}${entry}.`;
+      break;
+    case 'marriage':
+      text = `Married${d.spouseName ? ' ' + d.spouseName : ''} on ${date}${where}${entry}.`;
+      break;
+    case 'death':
+      text = `Died on ${date}${entry}.`;
+      break;
+    case 'annulment':
+      text =
+        `Declaration of Nullity of the marriage${d.spouseName ? ' to ' + d.spouseName : ''}` +
+        `${d.marriageDate ? ' of ' + formatDateLong(d.marriageDate) : ''} granted on ${date}` +
+        `${d.tribunalReference ? ' (tribunal reference ' + d.tribunalReference + ')' : ''}.`;
+      break;
+    default:
+      text = `${sacramentLabel(row.sacrament_type)} on ${date}${where}${entry}.`;
+  }
+  return `[${todayIso()}] Notation: ${text} Notice from ${senderName}.`;
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/notifications?status&direction&page&limit
+// ---------------------------------------------------------------------------
+router.get(
+  '/',
+  asyncHandler(async (req: AuthRequest, res: Response) => {
+    const parishId = req.user!.parishId;
+    const { page, limit, offset } = pagination(req.query, 50, 200);
+    const status = optionalOneOf(req.query.status, STATUSES, 'Status');
+    const direction = optionalOneOf(req.query.direction, DIRECTIONS, 'Direction');
+
+    let where: string;
+    const params: unknown[] = [];
+    if (direction === 'outgoing') {
+      where = 'WHERE n.sending_parish_id = ?';
+      params.push(parishId);
+    } else if (direction === 'incoming') {
+      where = `WHERE n.receiving_parish_id = ? AND n.status != 'pending' AND (n.sending_parish_id IS NULL OR n.sending_parish_id != ?)`;
+      params.push(parishId, parishId);
+    } else {
+      where = `WHERE ${VISIBLE_SQL}`;
+      params.push(parishId, parishId);
+    }
     if (status) {
-      query += ` AND n.status = ?`;
-      countQuery += ` AND n.status = ?`;
+      where += ' AND n.status = ?';
       params.push(status);
     }
 
-    if (direction === 'outgoing' && ourParish) {
-      query += ` AND n.sending_parish_id = ?`;
-      countQuery += ` AND n.sending_parish_id = ?`;
-      params.push(ourParish.id);
-    } else if (direction === 'incoming' && ourParish) {
-      query += ` AND n.receiving_parish_id = ?`;
-      countQuery += ` AND n.receiving_parish_id = ?`;
-      params.push(ourParish.id);
+    const total = (db.prepare(`SELECT COUNT(*) AS total FROM notifications n ${where}`).get(...params) as any).total;
+    const rows = db
+      .prepare(`${NOTIFICATION_ITEM_SQL} ${where} ORDER BY n.created_at DESC, n.id LIMIT ? OFFSET ?`)
+      .all(...params, limit, offset);
+    res.json({ data: rows.map((r) => mapNotificationItem(r, parishId)), total, page, limit });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// GET /api/notifications/pending-count -> {outgoing, incoming}
+// ---------------------------------------------------------------------------
+router.get(
+  '/pending-count',
+  asyncHandler(async (req: AuthRequest, res: Response) => {
+    const parishId = req.user!.parishId;
+    const outgoing = (
+      db.prepare(`SELECT COUNT(*) AS n FROM notifications WHERE sending_parish_id = ? AND status = 'pending'`).get(parishId) as any
+    ).n;
+    const incoming = (
+      db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM notifications
+           WHERE receiving_parish_id = ? AND status IN ('sent', 'received')
+             AND (sending_parish_id IS NULL OR sending_parish_id != ?)`
+        )
+        .get(parishId, parishId) as any
+    ).n;
+    res.json({ outgoing, incoming });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// POST /api/notifications/incoming -> 201 item. Log a paper notice that came by mail.
+// ---------------------------------------------------------------------------
+router.post(
+  '/incoming',
+  asyncHandler(async (req: AuthRequest, res: Response) => {
+    const user = req.user!;
+    const body = req.body || {};
+    const sendingParishName = requiredString(body.sendingParishName, 'The parish that sent the notice', 300);
+    const sacramentType = oneOf(body.sacramentType, INCOMING_TYPES, 'Sacrament type');
+    const eventDate = requiredDate(body.eventDate, 'Date');
+    const localPersonId = optionalString(body.localPersonId, 'Person', 64);
+    const local = localPersonId ? getOwnPersonRow(user.parishId, localPersonId) : null;
+    const notes = optionalString(body.notes, 'Notes', 5000);
+
+    const rawDetails = body.eventDetails ?? {};
+    if (typeof rawDetails !== 'object' || Array.isArray(rawDetails)) throw badRequest('eventDetails must be an object');
+    const details: Record<string, string> = {};
+    for (const key of INCOMING_DETAIL_KEYS) {
+      const value = optionalString((rawDetails as any)[key], key, 500);
+      if (value) details[key] = value;
     }
+    const personName =
+      optionalString(body.personName, 'Name', 200) ||
+      fullName(details.firstName, details.middleName, details.lastName) ||
+      (local ? fullName(local.first_name, local.middle_name, local.last_name) : '');
+    if (!personName) throw badRequest("Enter the person's name, or choose the person from your records.");
 
-    query += ` ORDER BY n.created_at DESC LIMIT ? OFFSET ?`;
-
-    const countResult = db.prepare(countQuery).get(...params) as { total: number };
-    const notifications = db.prepare(query).all(...params, parseInt(limit as string), offset);
-
-    res.json({
-      data: notifications.map(mapNotificationFromDb),
-      total: countResult.total,
-      page: parseInt(page as string),
-      limit: parseInt(limit as string),
-    });
-  } catch (error) {
-    console.error('Error fetching notifications:', error);
-    res.status(500).json({ error: 'Failed to fetch notifications' });
-  }
-});
-
-// Get pending notifications count
-router.get('/pending-count', (req: Request, res: Response) => {
-  try {
-    const ourParish = db.prepare('SELECT * FROM parishes WHERE is_on_platform = 1 LIMIT 1').get() as any;
-
-    const outgoing = ourParish
-      ? db.prepare(`
-          SELECT COUNT(*) as count FROM notifications
-          WHERE sending_parish_id = ? AND status IN ('pending', 'sent')
-        `).get(ourParish.id) as { count: number }
-      : { count: 0 };
-
-    const incoming = ourParish
-      ? db.prepare(`
-          SELECT COUNT(*) as count FROM notifications
-          WHERE receiving_parish_id = ? AND status IN ('received')
-        `).get(ourParish.id) as { count: number }
-      : { count: 0 };
-
-    res.json({
-      outgoing: outgoing.count,
-      incoming: incoming.count,
-    });
-  } catch (error) {
-    console.error('Error fetching pending count:', error);
-    res.status(500).json({ error: 'Failed to fetch pending count' });
-  }
-});
-
-// Get single notification
-router.get('/:id', (req: Request, res: Response) => {
-  try {
-    const { id } = req.params;
-
-    const notification = db.prepare(`
-      SELECT n.*,
-        p.first_name, p.last_name, p.date_of_birth,
-        p.baptism_date, p.baptism_church,
-        sp.name as sending_parish_name, sp.address as sending_parish_address,
-        sp.city as sending_parish_city, sp.state as sending_parish_state,
-        rp.name as receiving_parish_full_name
-      FROM notifications n
-      JOIN persons p ON n.person_id = p.id
-      LEFT JOIN parishes sp ON n.sending_parish_id = sp.id
-      LEFT JOIN parishes rp ON n.receiving_parish_id = rp.id
-      WHERE n.id = ?
-    `).get(id);
-
-    if (!notification) {
-      return res.status(404).json({ error: 'Notification not found' });
-    }
-
-    res.json(mapNotificationFromDb(notification));
-  } catch (error) {
-    console.error('Error fetching notification:', error);
-    res.status(500).json({ error: 'Failed to fetch notification' });
-  }
-});
-
-// Mark notification as sent
-router.post('/:id/send', (req: Request, res: Response) => {
-  try {
-    const { id } = req.params;
-    const now = new Date().toISOString();
-
-    const existing = db.prepare('SELECT * FROM notifications WHERE id = ?').get(id);
-    if (!existing) {
-      return res.status(404).json({ error: 'Notification not found' });
-    }
-
-    db.prepare(`
-      UPDATE notifications SET status = 'sent', date_sent = ?, updated_at = ? WHERE id = ?
-    `).run(now, now, id);
-
-    logAudit('notification', id, 'update', existing, { status: 'sent', date_sent: now });
-
-    const updated = db.prepare('SELECT * FROM notifications WHERE id = ?').get(id);
-    res.json(mapNotificationFromDb(updated));
-  } catch (error) {
-    console.error('Error marking notification as sent:', error);
-    res.status(500).json({ error: 'Failed to update notification' });
-  }
-});
-
-// Mark notification as received
-router.post('/:id/receive', (req: Request, res: Response) => {
-  try {
-    const { id } = req.params;
-    const now = new Date().toISOString();
-
-    const existing = db.prepare('SELECT * FROM notifications WHERE id = ?').get(id);
-    if (!existing) {
-      return res.status(404).json({ error: 'Notification not found' });
-    }
-
-    db.prepare(`
-      UPDATE notifications SET status = 'received', date_received = ?, updated_at = ? WHERE id = ?
-    `).run(now, now, id);
-
-    logAudit('notification', id, 'update', existing, { status: 'received', date_received: now });
-
-    const updated = db.prepare('SELECT * FROM notifications WHERE id = ?').get(id);
-    res.json(mapNotificationFromDb(updated));
-  } catch (error) {
-    console.error('Error marking notification as received:', error);
-    res.status(500).json({ error: 'Failed to update notification' });
-  }
-});
-
-// Mark notification as recorded (sacrament added to baptismal record)
-router.post('/:id/record', (req: Request, res: Response) => {
-  try {
-    const { id } = req.params;
-    const now = new Date().toISOString();
-
-    const existing = db.prepare('SELECT * FROM notifications WHERE id = ?').get(id) as any;
-    if (!existing) {
-      return res.status(404).json({ error: 'Notification not found' });
-    }
-
-    db.prepare(`
-      UPDATE notifications SET status = 'recorded', date_recorded = ?, updated_at = ? WHERE id = ?
-    `).run(now, now, id);
-
-    // Add annotation to the person's record
-    const eventDetails = JSON.parse(existing.event_details);
-    const annotation = `Received notification: ${eventDetails.sacramentType} on ${eventDetails.date} at ${eventDetails.church}`;
-
-    db.prepare(`
-      UPDATE persons
-      SET notes = COALESCE(notes || '\n', '') || ?, updated_at = ?
-      WHERE id = ?
-    `).run(`[${now}] ${annotation}`, now, existing.person_id);
-
-    logAudit('notification', id, 'update', existing, { status: 'recorded', date_recorded: now });
-
-    const updated = db.prepare('SELECT * FROM notifications WHERE id = ?').get(id);
-    res.json(mapNotificationFromDb(updated));
-  } catch (error) {
-    console.error('Error recording notification:', error);
-    res.status(500).json({ error: 'Failed to record notification' });
-  }
-});
-
-// Create incoming notification manually (for paper notifications received)
-router.post('/incoming', (req: Request, res: Response) => {
-  try {
-    const {
-      personId,
-      sendingParishName,
-      sacramentType,
-      eventDate,
-      eventDetails,
-      notes,
-    } = req.body;
-
+    const parish = db.prepare('SELECT name, city FROM parishes WHERE id = ?').get(user.parishId) as any;
     const id = uuidv4();
-    const now = new Date().toISOString();
+    const eventDetails = { ...details, personName, sacramentType, date: eventDate };
 
-    // Get our parish
-    const ourParish = db.prepare('SELECT * FROM parishes WHERE is_on_platform = 1 LIMIT 1').get() as any;
-    if (!ourParish) {
-      return res.status(400).json({ error: 'No parish configured' });
+    db.transaction(() => {
+      db.prepare(
+        `INSERT INTO notifications (
+           id, sending_parish_id, sending_parish_name, receiving_parish_id, receiving_parish_name,
+           person_id, sacramental_event_id, receiving_person_id, sacrament_type, event_date, event_details,
+           status, method, date_received, notes, created_at, updated_at
+         ) VALUES (?, NULL, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, 'received', 'paper', ?, ?, datetime('now'), datetime('now'))`
+      ).run(
+        id,
+        sendingParishName,
+        user.parishId,
+        parish ? `${parish.name}${parish.city ? ', ' + parish.city : ''}` : user.parishName || '',
+        local ? local.id : null,
+        sacramentType,
+        eventDate,
+        JSON.stringify(eventDetails),
+        new Date().toISOString(),
+        notes
+      );
+      logAudit(user, 'notification', id, 'create', null, { direction: 'incoming', method: 'paper', sacramentType, eventDate });
+    })();
+
+    res.status(201).json(loadItem(user.parishId, id));
+  })
+);
+
+// ---------------------------------------------------------------------------
+// GET /api/notifications/:id -> item
+// ---------------------------------------------------------------------------
+router.get(
+  '/:id',
+  asyncHandler(async (req: AuthRequest, res: Response) => {
+    res.json(loadItem(req.user!.parishId, req.params.id));
+  })
+);
+
+// ---------------------------------------------------------------------------
+// POST /api/notifications/:id/send  (sender, from pending)
+// ---------------------------------------------------------------------------
+router.post(
+  '/:id/send',
+  asyncHandler(async (req: AuthRequest, res: Response) => {
+    const user = req.user!;
+    const row = loadVisibleRow(user.parishId, req.params.id);
+    if (row.sending_parish_id !== user.parishId) {
+      throw conflict('Only the parish that created this notice can mark it sent.');
+    }
+    if (row.status !== 'pending') throw conflict(alreadyMessage(row.status));
+    db.transaction(() => setStatus(user, row, 'sent'))();
+    res.json(loadItem(user.parishId, row.id));
+  })
+);
+
+// ---------------------------------------------------------------------------
+// POST /api/notifications/:id/receive  (receiver, from sent)
+// ---------------------------------------------------------------------------
+router.post(
+  '/:id/receive',
+  asyncHandler(async (req: AuthRequest, res: Response) => {
+    const user = req.user!;
+    const row = loadVisibleRow(user.parishId, req.params.id);
+    if (row.receiving_parish_id !== user.parishId || row.sending_parish_id === user.parishId) {
+      throw conflict('Only the parish this notice was sent to can mark it received.');
+    }
+    if (row.status !== 'sent') throw conflict(alreadyMessage(row.status));
+    db.transaction(() => setStatus(user, row, 'received'))();
+    res.json(loadItem(user.parishId, row.id));
+  })
+);
+
+// ---------------------------------------------------------------------------
+// POST /api/notifications/:id/record {localPersonId?}
+// ---------------------------------------------------------------------------
+router.post(
+  '/:id/record',
+  asyncHandler(async (req: AuthRequest, res: Response) => {
+    const user = req.user!;
+    const row = loadVisibleRow(user.parishId, req.params.id);
+    const isSender = row.sending_parish_id === user.parishId;
+    const isReceiver = !isSender && row.receiving_parish_id === user.parishId;
+    const localPersonId = optionalString(req.body?.localPersonId, 'Person', 64);
+
+    if (row.status === 'recorded') throw conflict(alreadyMessage('recorded'));
+
+    if (isSender) {
+      if (localPersonId) throw badRequest('Only the parish that keeps the baptismal record can choose its person record.');
+      if (row.method !== 'paper') {
+        throw conflict('The parish of baptism marks a digital notice recorded once it has written the notation.');
+      }
+      if (row.status !== 'sent') throw conflict('Mark this notice sent before marking it recorded.');
+      db.transaction(() => setStatus(user, row, 'recorded'))();
+      return res.json(loadItem(user.parishId, row.id));
     }
 
-    db.prepare(`
-      INSERT INTO notifications (
-        id, sending_parish_id, receiving_parish_id, receiving_parish_name,
-        person_id, sacramental_event_id, sacrament_type, event_date,
-        event_details, status, method, date_received, notes,
-        created_at, updated_at
-      ) VALUES (?, NULL, ?, ?, ?, '', ?, ?, ?, 'received', 'paper', ?, ?, datetime('now'), datetime('now'))
-    `).run(
-      id,
-      ourParish.id,
-      sendingParishName,
-      personId,
-      sacramentType,
-      eventDate,
-      JSON.stringify(eventDetails),
-      now,
-      notes || null
-    );
+    if (!isReceiver) throw notFound('Notification');
+    if (row.status !== 'sent' && row.status !== 'received') throw conflict(alreadyMessage(row.status));
 
-    const created = db.prepare('SELECT * FROM notifications WHERE id = ?').get(id);
-    res.status(201).json(mapNotificationFromDb(created));
-  } catch (error) {
-    console.error('Error creating incoming notification:', error);
-    res.status(500).json({ error: 'Failed to create notification' });
-  }
-});
+    const targetId = localPersonId || row.receiving_person_id || null;
+    const local = targetId ? getOwnPersonRow(user.parishId, targetId) : null;
 
-// Helper functions
-function mapNotificationFromDb(row: any) {
-  return {
-    id: row.id,
-    sendingParishId: row.sending_parish_id,
-    sendingParishName: row.sending_parish_name,
-    receivingParishId: row.receiving_parish_id,
-    receivingParishName: row.receiving_parish_name || row.receiving_parish_full_name,
-    personId: row.person_id,
-    personName: row.first_name && row.last_name ? `${row.first_name} ${row.last_name}` : undefined,
-    personDob: row.date_of_birth,
-    personBaptismDate: row.baptism_date,
-    personBaptismChurch: row.baptism_church,
-    sacramentalEventId: row.sacramental_event_id,
-    sacramentType: row.sacrament_type,
-    eventDate: row.event_date,
-    eventDetails: typeof row.event_details === 'string' ? JSON.parse(row.event_details) : row.event_details,
-    status: row.status,
-    method: row.method,
-    dateSent: row.date_sent,
-    dateReceived: row.date_received,
-    dateRecorded: row.date_recorded,
-    notes: row.notes,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-    // For letter generation
-    sendingParishAddress: row.sending_parish_address,
-    sendingParishCity: row.sending_parish_city,
-    sendingParishState: row.sending_parish_state,
-  };
-}
+    db.transaction(() => {
+      const extra: Record<string, unknown> = {};
+      if (local) {
+        const senderName =
+          row.sending_parish_name ||
+          (row.sending_parish_id
+            ? ((db.prepare('SELECT name FROM parishes WHERE id = ?').get(row.sending_parish_id) as any)?.name ?? '')
+            : '') ||
+          'another parish';
+        const line = notationText(row, senderName);
+        const notes = local.notes ? `${local.notes}\n${line}` : line;
+        db.prepare(`UPDATE persons SET notes = ?, updated_at = datetime('now') WHERE id = ? AND parish_id = ?`).run(
+          notes,
+          local.id,
+          user.parishId
+        );
+        logAudit(user, 'person', local.id, 'annotate', { notes: local.notes ?? null }, { notes, notificationId: row.id });
+        extra.receiving_person_id = local.id;
+      }
+      setStatus(user, row, 'recorded', extra);
+    })();
 
-function logAudit(entityType: string, entityId: string, action: string, previousValue: any, newValue: any) {
-  const id = uuidv4();
-  db.prepare(`
-    INSERT INTO audit_logs (id, entity_type, entity_id, action, previous_value, new_value, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
-  `).run(
-    id,
-    entityType,
-    entityId,
-    action,
-    previousValue ? JSON.stringify(previousValue) : null,
-    JSON.stringify(newValue)
-  );
-}
+    res.json(loadItem(user.parishId, row.id));
+  })
+);
 
 export default router;
