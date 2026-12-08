@@ -379,6 +379,31 @@ export default function RecordRequests() {
 
   const targetParish = newRequest.targetParishId ? parishes.find((p) => p.id === newRequest.targetParishId) : null;
 
+  const renderActions = (req: RecordRequest, incoming: boolean) => (
+    <>
+                            {incoming && req.status === 'pending' && (
+                              <div className="flex flex-col gap-2 sm:flex-row">
+                                <button type="button" onClick={() => setFulfilling(req)} className="btn btn-success whitespace-nowrap px-3 py-1.5 text-sm">
+                                  Send record
+                                </button>
+                                <button type="button" onClick={() => setDenying(req)} className="btn btn-secondary whitespace-nowrap px-3 py-1.5 text-sm">
+                                  Decline
+                                </button>
+                              </div>
+                            )}
+                            {!incoming && req.status === 'pending' && (
+                              <button type="button" onClick={() => handleCancel(req)} className="btn btn-secondary whitespace-nowrap px-3 py-1.5 text-sm">
+                                Cancel request
+                              </button>
+                            )}
+    </>
+  );
+
+  const otherParishOf = (req: RecordRequest, incoming: boolean) =>
+    incoming
+      ? [req.requestingParishName, req.requestingParishCity].filter(Boolean).join(', ')
+      : [req.targetParishName, req.targetParishCity].filter(Boolean).join(', ');
+
   return (
     <div className="space-y-6">
       {confirmDialog}
@@ -789,7 +814,49 @@ export default function RecordRequests() {
           </EmptyState>
         ) : (
           <>
-            <div className="overflow-x-auto">
+            {/* Phones: one card per request */}
+            <ul className="divide-y divide-gray-200 md:hidden">
+              {requests.map((req) => {
+                const incoming = !!parish?.id && req.targetParishId === parish.id;
+                const status = STATUS_STYLES[req.status] || { label: req.status, className: 'bg-gray-100 text-gray-800' };
+                const hasReply = req.status === 'fulfilled' || req.status === 'denied';
+                return (
+                  <li key={req.id} className="space-y-2 p-4 text-sm">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="font-medium text-gray-900">
+                          {req.personFirstName} {req.personLastName}
+                        </p>
+                        <p className="text-gray-600">
+                          {sacramentLabel(req.sacramentType)}
+                          {req.personDob ? ` · born ${formatDate(req.personDob)}` : ''}
+                        </p>
+                      </div>
+                      <span className={`badge whitespace-nowrap ${status.className}`}>{status.label}</span>
+                    </div>
+                    <p className="text-gray-700">
+                      <span className="text-gray-500">{incoming ? 'From: ' : 'To: '}</span>
+                      {otherParishOf(req, incoming)}
+                    </p>
+                    <p className="text-xs text-gray-500">Asked on {formatDateTime(req.createdAt)}</p>
+                    {req.requestNotes && (
+                      <p className="text-gray-700">
+                        <span className="text-gray-500">Note: </span>
+                        {req.requestNotes}
+                      </p>
+                    )}
+                    {hasReply && (
+                      <div className="rounded-md border border-gray-200 bg-gray-50 p-3 text-gray-700">
+                        <ReplyDetails req={req} incoming={incoming} />
+                      </div>
+                    )}
+                    {req.status === 'pending' && <div className="pt-1">{renderActions(req, incoming)}</div>}
+                  </li>
+                );
+              })}
+            </ul>
+            {/* Tablets and computers: table */}
+            <div className="relative hidden overflow-x-auto md:block">
               <table className="min-w-full divide-y divide-gray-200">
                 <thead className="bg-gray-50">
                   <tr>
@@ -836,30 +903,13 @@ export default function RecordRequests() {
                           <td className="whitespace-nowrap px-4 py-3 text-sm text-gray-700">{sacramentLabel(req.sacramentType)}</td>
                           <td className="px-4 py-3 text-sm text-gray-700">
                             <span className="text-xs text-gray-500">{incoming ? 'From: ' : 'To: '}</span>
-                            {incoming
-                              ? [req.requestingParishName, req.requestingParishCity].filter(Boolean).join(', ')
-                              : [req.targetParishName, req.targetParishCity].filter(Boolean).join(', ')}
+                            {otherParishOf(req, incoming)}
                           </td>
                           <td className="px-4 py-3">
                             <span className={`badge ${status.className}`}>{status.label}</span>
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 text-sm text-gray-600">{formatDateTime(req.createdAt)}</td>
-                          <td className="px-4 py-3 text-sm">
-                            {incoming && req.status === 'pending' && (
-                              <div className="flex flex-col gap-2 sm:flex-row">
-                                <button type="button" onClick={() => setFulfilling(req)} className="btn btn-success whitespace-nowrap px-3 py-1.5 text-sm">
-                                  Send record
-                                </button>
-                                <button type="button" onClick={() => setDenying(req)} className="btn btn-secondary whitespace-nowrap px-3 py-1.5 text-sm">
-                                  Decline
-                                </button>
-                              </div>
-                            )}
-                            {!incoming && req.status === 'pending' && (
-                              <button type="button" onClick={() => handleCancel(req)} className="btn btn-secondary whitespace-nowrap px-3 py-1.5 text-sm">
-                                Cancel request
-                              </button>
-                            )}
+                          <td className="px-4 py-3 text-sm">{renderActions(req, incoming)}
                           </td>
                         </tr>
                         {hasReply && (

@@ -92,9 +92,11 @@ export default function BackupSection() {
             )}
             {(status.backupRecommended || !status.lastBackupAt) && (
               <WarningAlert>
-                {status.lastBackupAt
-                  ? 'It has been a while since the last backup. Please download one now.'
-                  : 'Please download a first backup now, and keep it somewhere other than this computer.'}
+                {!isAdmin
+                  ? 'A backup is overdue. Please ask your parish administrator to download one.'
+                  : status.lastBackupAt
+                    ? 'It has been a while since the last backup. Please download one now.'
+                    : 'Please download a first backup now, and keep it somewhere other than this computer.'}
               </WarningAlert>
             )}
           </div>

@@ -1,619 +1,938 @@
-import { useState, useEffect, useCallback } from 'react';
+import { FormEvent, ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import api, { request } from '../utils/api';
+import { clientLog } from '../utils/logger';
+import { formatDate, formatDateLong, todayIso } from '../utils/dates';
+import { useAuth } from '../contexts/AuthContext';
+import { EmptyState, ErrorAlert, Field, LoadingState, Pagination, SuccessAlert, WarningAlert, sacramentLabel } from '../components/ui';
+import {
+  parseTypedDate,
+  REGISTER_OPTIONS,
+  type CreateRecordResult,
+  type DuplicateCandidate,
+  type Paged,
+  type RegisterType,
+  type ReviewForm,
+  type ReviewItem,
+  type ReviewStats,
+} from '../types/documents';
 
-const REGISTER_TYPES = [
-  { value: 'baptism', label: 'Baptismal Register' },
-  { value: 'first_communion', label: 'First Communion Register' },
-  { value: 'confirmation', label: 'Confirmation Register' },
-  { value: 'marriage', label: 'Marriage Register' },
-  { value: 'death', label: 'Death Register' },
-];
+const PAGE_SIZE = 20;
 
-interface ReviewItem {
-  id: string;
-  documentUploadId: string;
-  pageNumber: number;
-  entryNumberOnPage: string | null;
-  registerType: string;
-  rawOcrText: string;
-  confidenceScore: number | null;
-  extractedData: any;
-  flaggedFields: string[];
-  flagReason: string;
-  status: string;
-  originalFilename: string;
-  bookVolume: string | null;
-  bookYears: string | null;
-  createdAt: string;
+type Tab = 'pending' | 'skipped' | 'done';
+const TAB_STATUS: Record<Tab, string> = { pending: 'pending', skipped: 'skipped', done: 'created_record' };
+
+const FLAG_LABELS: Record<string, { label: string; style: string }> = {
+  illegible: { label: 'Hard to read', style: 'bg-red-100 text-red-800' },
+  low_confidence: { label: 'Unclear text', style: 'bg-yellow-100 text-yellow-800' },
+  incomplete: { label: 'Some details missing', style: 'bg-orange-100 text-orange-800' },
+  validation_error: { label: 'Check details', style: 'bg-purple-100 text-purple-800' },
+  manual_review: { label: 'Ready to check', style: 'bg-blue-100 text-blue-800' },
+};
+
+const DATE_LABELS: Record<RegisterType, string> = {
+  baptism: 'Date of baptism',
+  first_communion: 'Date of First Communion',
+  confirmation: 'Date of confirmation',
+  marriage: 'Date of marriage',
+  death: 'Date of death',
+};
+
+const NOTICE_TYPES: RegisterType[] = ['confirmation', 'marriage', 'death'];
+
+function emptyForm(): ReviewForm {
+  return {
+    firstName: '',
+    middleName: '',
+    lastName: '',
+    maidenName: '',
+    dateOfBirth: '',
+    placeOfBirth: '',
+    fatherName: '',
+    motherMaidenName: '',
+    baptizedHere: false,
+    baptismChurch: '',
+    baptismChurchCity: '',
+    date: '',
+    church: '',
+    churchCity: '',
+    minister: '',
+    ministerNotLegible: false,
+    ministerType: 'priest',
+    entryNumber: '',
+    sponsors: '',
+    confirmationName: '',
+    spouseName: '',
+    witnesses: '',
+    burialDate: '',
+    burialPlace: '',
+    remarks: '',
+    sendNotice: true,
+  };
 }
 
-interface Stats {
-  pending: number;
-  inReview: number;
-  resolved: number;
-  createdRecords: number;
-  skipped: number;
-  byRegisterType: { register_type: string; count: number }[];
+/** Start from a saved draft if there is one, otherwise from what was read on the page. */
+function initialForm(item: ReviewItem): ReviewForm {
+  const base = emptyForm();
+  if (item.correctedData && typeof item.correctedData === 'object' && 'firstName' in item.correctedData) {
+    return { ...base, ...item.correctedData };
+  }
+  const s = item.extractedData || {};
+  return {
+    ...base,
+    firstName: s.firstName || '',
+    middleName: s.middleName || '',
+    lastName: s.lastName || '',
+    dateOfBirth: s.dateOfBirth || '',
+    placeOfBirth: s.placeOfBirth || '',
+    fatherName: s.fatherName || '',
+    motherMaidenName: s.motherMaidenName || '',
+    date: s.date || s.dateText || '',
+    minister: s.minister || '',
+    entryNumber: s.entryNumber || '',
+    sponsors: s.sponsors || '',
+    confirmationName: s.confirmationName || '',
+    spouseName: s.spouseName || '',
+    witnesses: s.witnesses || '',
+    burialDate: s.burialDate || '',
+    burialPlace: s.burialPlace || '',
+  };
 }
+
+type DateCheck = { iso: string | null; problem: string | null };
+
+function checkDate(value: string, allowEmpty = true): DateCheck {
+  if (!value.trim()) return { iso: null, problem: allowEmpty ? null : 'Required' };
+  const iso = parseTypedDate(value, todayIso());
+  if (!iso) return { iso: null, problem: 'This date cannot be read. Type it like 05/14/1952 or May 14 1952.' };
+  if (iso > todayIso()) return { iso: null, problem: 'This date is in the future.' };
+  return { iso, problem: null };
+}
+
+// ============================================================================
+// Page
+// ============================================================================
 
 export default function ReviewQueue() {
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [params, setParams] = useSearchParams();
+  const tab = (['pending', 'skipped', 'done'].includes(params.get('tab') || '') ? params.get('tab') : 'pending') as Tab;
+  const registerType = params.get('registerType') || '';
+  const uploadId = params.get('uploadId') || '';
+  const page = Math.max(1, Number(params.get('page')) || 1);
+
   const [items, setItems] = useState<ReviewItem[]>([]);
-  const [stats, setStats] = useState<Stats | null>(null);
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [selectedItem, setSelectedItem] = useState<ReviewItem | null>(null);
-  const [editedData, setEditedData] = useState<any>({});
-  const [saving, setSaving] = useState(false);
+  const [listError, setListError] = useState<unknown>(null);
+  const [stats, setStats] = useState<ReviewStats | null>(null);
+  const [selected, setSelected] = useState<ReviewItem | null>(null);
 
-  const uploadId = searchParams.get('uploadId');
-  const registerType = searchParams.get('registerType');
-  const status = searchParams.get('status') || 'pending';
+  const updateParams = (changes: Record<string, string | null>) => {
+    const next = new URLSearchParams(params);
+    for (const [k, v] of Object.entries(changes)) {
+      if (v) next.set(k, v);
+      else next.delete(k);
+    }
+    setParams(next);
+  };
 
-  const loadItems = useCallback(async () => {
+  const loadStats = useCallback(() => {
+    api
+      .getDocumentStats()
+      .then((s: ReviewStats) => setStats(s))
+      .catch((err) => clientLog.warn('review stats failed to load', { context: { message: String((err as Error)?.message) } }));
+  }, []);
+
+  const loadItems = useCallback(async (): Promise<ReviewItem[]> => {
     setLoading(true);
+    setListError(null);
     try {
-      const params = new URLSearchParams();
-      params.set('status', status);
-      if (uploadId) params.set('uploadId', uploadId);
-      if (registerType) params.set('registerType', registerType);
-
-      const res = await fetch(`/api/documents/review-queue?${params}`);
-      if (res.ok) {
-        const data = await res.json();
-        setItems(data.data);
-      }
+      const result = (await api.getReviewQueue({
+        status: TAB_STATUS[tab],
+        registerType: registerType || undefined,
+        uploadId: uploadId || undefined,
+        page,
+        limit: PAGE_SIZE,
+      })) as Paged<ReviewItem>;
+      setItems(result.data);
+      setTotal(result.total);
+      return result.data;
     } catch (err) {
-      console.error('Failed to load review items:', err);
+      setListError(err);
+      setItems([]);
+      return [];
     } finally {
       setLoading(false);
     }
-  }, [status, uploadId, registerType]);
-
-  const loadStats = useCallback(async () => {
-    try {
-      const res = await fetch('/api/documents/stats');
-      if (res.ok) {
-        const data = await res.json();
-        setStats(data);
-      }
-    } catch (err) {
-      console.error('Failed to load stats:', err);
-    }
-  }, []);
+  }, [tab, registerType, uploadId, page]);
 
   useEffect(() => {
     loadItems();
+  }, [loadItems]);
+  useEffect(() => {
     loadStats();
+  }, [loadStats]);
+  // Switching tabs or filters clears the open entry
+  useEffect(() => {
+    setSelected(null);
+  }, [tab, registerType, uploadId]);
+
+  const refresh = useCallback(async () => {
+    loadStats();
+    return loadItems();
   }, [loadItems, loadStats]);
 
-  const selectItem = (item: ReviewItem) => {
-    setSelectedItem(item);
-    setEditedData(item.extractedData || {});
+  const goNext = async () => {
+    const fresh = await refresh();
+    const next = fresh.find((i) => i.id !== selected?.id && i.status === 'pending');
+    setSelected(next || null);
+    if (!next) window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const saveCorrections = async () => {
-    if (!selectedItem) return;
-    setSaving(true);
-
-    try {
-      const res = await fetch(`/api/documents/review-queue/${selectedItem.id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          correctedData: editedData,
-          status: 'in_review',
-        }),
-      });
-
-      if (res.ok) {
-        loadItems();
-        loadStats();
-      }
-    } catch (err) {
-      console.error('Failed to save corrections:', err);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const createRecord = async () => {
-    if (!selectedItem) return;
-    setSaving(true);
-
-    try {
-      const res = await fetch(`/api/documents/review-queue/${selectedItem.id}/create-record`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          personData: {
-            firstName: editedData.firstName || '',
-            middleName: editedData.middleName || '',
-            lastName: editedData.lastName || '',
-            maidenName: editedData.maidenName || '',
-            dateOfBirth: editedData.dateOfBirth || '',
-            placeOfBirth: editedData.placeOfBirth || '',
-            fatherName: editedData.fatherName || '',
-            motherMaidenName: editedData.motherMaidenName || '',
-            baptismDate: selectedItem.registerType === 'baptism' ? editedData.date : null,
-            baptismChurch: selectedItem.registerType === 'baptism' ? editedData.church : null,
-            baptismMinister: selectedItem.registerType === 'baptism' ? editedData.minister : null,
-            baptismSponsors: editedData.sponsors || '',
-            isBaptizedHere: true,
-          },
-          eventData: {
-            date: editedData.date || '',
-            church: editedData.church || '',
-            churchCity: editedData.churchCity || '',
-            minister: editedData.minister || '',
-            ministerType: editedData.ministerType || 'priest',
-            entryNumber: editedData.entryNumber || '',
-            details: {
-              sponsors: editedData.sponsors,
-              witnesses: editedData.witnesses,
-              confirmationName: editedData.confirmationName,
-            },
-          },
-        }),
-      });
-
-      if (res.ok) {
-        setSelectedItem(null);
-        loadItems();
-        loadStats();
-      }
-    } catch (err) {
-      console.error('Failed to create record:', err);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const skipItem = async (reason: string) => {
-    if (!selectedItem) return;
-    setSaving(true);
-
-    try {
-      const res = await fetch(`/api/documents/review-queue/${selectedItem.id}/skip`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason }),
-      });
-
-      if (res.ok) {
-        setSelectedItem(null);
-        loadItems();
-        loadStats();
-      }
-    } catch (err) {
-      console.error('Failed to skip item:', err);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const getRegisterLabel = (type: string) => {
-    const found = REGISTER_TYPES.find(r => r.value === type);
-    return found ? found.label : type;
-  };
-
-  const getFlagReasonBadge = (reason: string) => {
-    const styles: Record<string, string> = {
-      low_confidence: 'bg-yellow-100 text-yellow-800',
-      illegible: 'bg-red-100 text-red-800',
-      incomplete: 'bg-orange-100 text-orange-800',
-      validation_error: 'bg-purple-100 text-purple-800',
-      manual_review: 'bg-blue-100 text-blue-800',
-    };
-    const labels: Record<string, string> = {
-      low_confidence: 'Low Confidence',
-      illegible: 'Illegible',
-      incomplete: 'Incomplete Data',
-      validation_error: 'Validation Error',
-      manual_review: 'Manual Review',
-    };
-    return {
-      style: styles[reason] || 'bg-gray-100 text-gray-800',
-      label: labels[reason] || reason,
-    };
-  };
+  const filtered = !!registerType || !!uploadId;
+  const count = (n: number | undefined) => (filtered || n === undefined ? '' : ` (${n})`);
+  const bookName = uploadId ? items[0]?.originalFilename : null;
 
   return (
-    <div className="flex h-[calc(100vh-8rem)]">
-      {/* Left Panel - Queue List */}
-      <div className="w-1/3 border-r border-gray-200 flex flex-col">
-        <div className="p-4 border-b border-gray-200 bg-white">
-          <div className="flex items-center justify-between mb-3">
-            <h1 className="text-lg font-bold text-gray-900">Review Queue</h1>
-            <Link
-              to="/documents"
-              className="text-sm text-indigo-600 hover:text-indigo-900"
-            >
-              Upload More
-            </Link>
-          </div>
-
-          {/* Stats */}
-          {stats && (
-            <div className="flex space-x-4 text-sm">
-              <button
-                onClick={() => setSearchParams({ status: 'pending' })}
-                className={`px-2 py-1 rounded ${status === 'pending' ? 'bg-yellow-100 text-yellow-800' : 'text-gray-500 hover:bg-gray-100'}`}
-              >
-                Pending ({stats.pending})
-              </button>
-              <button
-                onClick={() => setSearchParams({ status: 'in_review' })}
-                className={`px-2 py-1 rounded ${status === 'in_review' ? 'bg-blue-100 text-blue-800' : 'text-gray-500 hover:bg-gray-100'}`}
-              >
-                In Review ({stats.inReview})
-              </button>
-              <button
-                onClick={() => setSearchParams({ status: 'created_record' })}
-                className={`px-2 py-1 rounded ${status === 'created_record' ? 'bg-green-100 text-green-800' : 'text-gray-500 hover:bg-gray-100'}`}
-              >
-                Done ({stats.createdRecords})
-              </button>
-            </div>
-          )}
-
-          {/* Filter by Register Type */}
-          <div className="mt-3">
-            <select
-              value={registerType || ''}
-              onChange={(e) => {
-                const params = new URLSearchParams(searchParams);
-                if (e.target.value) {
-                  params.set('registerType', e.target.value);
-                } else {
-                  params.delete('registerType');
-                }
-                setSearchParams(params);
-              }}
-              className="block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 text-sm"
-            >
-              <option value="">All Register Types</option>
-              {REGISTER_TYPES.map((type) => (
-                <option key={type.value} value={type.value}>
-                  {type.label}
-                </option>
-              ))}
-            </select>
-          </div>
+    <div className="space-y-4">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <h1 className="text-2xl font-bold text-gray-900">Review scanned entries</h1>
+          <p className="mt-1 text-sm text-gray-600">
+            Check each entry against the picture of the page, correct anything the computer misread, then add it to the register.
+          </p>
         </div>
+        <Link to="/documents" className="btn btn-secondary whitespace-nowrap text-center">
+          Upload more books
+        </Link>
+      </div>
 
-        {/* Items List */}
-        <div className="flex-1 overflow-y-auto">
-          {loading ? (
-            <div className="p-4 text-center text-gray-500">Loading...</div>
-          ) : items.length === 0 ? (
-            <div className="p-4 text-center text-gray-500">
-              No items in queue
-            </div>
-          ) : (
-            <div className="divide-y divide-gray-200">
-              {items.map((item) => {
-                const badge = getFlagReasonBadge(item.flagReason);
-                return (
-                  <button
-                    key={item.id}
-                    onClick={() => selectItem(item)}
-                    className={`w-full text-left p-4 hover:bg-gray-50 ${
-                      selectedItem?.id === item.id ? 'bg-indigo-50 border-l-4 border-indigo-500' : ''
-                    }`}
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-medium text-gray-900">
-                        Page {item.pageNumber}
-                      </span>
-                      <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${badge.style}`}>
-                        {badge.label}
-                      </span>
-                    </div>
-                    <div className="mt-1 text-xs text-gray-500">
-                      {getRegisterLabel(item.registerType)}
-                      {item.bookVolume && ` - Vol. ${item.bookVolume}`}
-                    </div>
-                    <div className="mt-1 text-xs text-gray-500 truncate">
-                      {item.originalFilename}
-                    </div>
-                    {item.extractedData?.firstName && (
-                      <div className="mt-1 text-sm text-gray-700">
-                        {item.extractedData.firstName} {item.extractedData.lastName}
-                      </div>
-                    )}
-                    {item.confidenceScore !== null && (
-                      <div className="mt-1">
-                        <div className="flex items-center">
-                          <span className="text-xs text-gray-500 mr-2">OCR Confidence:</span>
-                          <div className="flex-1 bg-gray-200 rounded-full h-1.5">
-                            <div
-                              className={`h-1.5 rounded-full ${
-                                item.confidenceScore >= 80
-                                  ? 'bg-green-500'
-                                  : item.confidenceScore >= 60
-                                  ? 'bg-yellow-500'
-                                  : 'bg-red-500'
-                              }`}
-                              style={{ width: `${item.confidenceScore}%` }}
-                            ></div>
-                          </div>
-                          <span className="text-xs text-gray-500 ml-2">{Math.round(item.confidenceScore)}%</span>
-                        </div>
-                      </div>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+      <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+        <div role="tablist" aria-label="Which entries to show" className="flex flex-wrap gap-2">
+          {(
+            [
+              ['pending', `Waiting for review${count(stats?.pending)}`],
+              ['skipped', `Skipped${count(stats?.skipped)}`],
+              ['done', `Added to register${count(stats?.createdRecords)}`],
+            ] as [Tab, string][]
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={tab === key}
+              onClick={() => updateParams({ tab: key === 'pending' ? null : key, page: null })}
+              className={`rounded-md px-3 py-1.5 text-sm font-medium ${
+                tab === key ? 'bg-church-navy text-white' : 'bg-white text-gray-700 shadow-sm hover:bg-gray-100'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <label htmlFor="filter-register" className="text-sm text-gray-600">
+            Register
+          </label>
+          <select
+            id="filter-register"
+            className="input w-auto py-1.5 text-sm"
+            value={registerType}
+            onChange={(e) => updateParams({ registerType: e.target.value || null, page: null })}
+          >
+            <option value="">All registers</option>
+            {REGISTER_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
         </div>
       </div>
 
-      {/* Right Panel - Detail View */}
-      <div className="flex-1 flex flex-col bg-gray-50">
-        {selectedItem ? (
-          <>
-            {/* Header */}
-            <div className="p-4 border-b border-gray-200 bg-white">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-lg font-medium text-gray-900">
-                    Review Entry - Page {selectedItem.pageNumber}
-                  </h2>
-                  <p className="text-sm text-gray-500">
-                    {selectedItem.originalFilename}
-                    {selectedItem.bookVolume && ` (Vol. ${selectedItem.bookVolume})`}
-                    {selectedItem.bookYears && `, ${selectedItem.bookYears}`}
-                  </p>
-                </div>
-                <div className="flex space-x-2">
-                  <button
-                    onClick={() => skipItem('Cannot read / Illegible')}
-                    disabled={saving}
-                    className="px-3 py-1.5 border border-gray-300 rounded-md text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50"
-                  >
-                    Skip
-                  </button>
-                  <button
-                    onClick={saveCorrections}
-                    disabled={saving}
-                    className="px-3 py-1.5 border border-indigo-300 rounded-md text-sm text-indigo-700 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-50"
-                  >
-                    Save Draft
-                  </button>
-                  <button
-                    onClick={createRecord}
-                    disabled={saving || !editedData.firstName || !editedData.lastName}
-                    className="px-4 py-1.5 border border-transparent rounded-md text-sm text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50"
-                  >
-                    Create Record
-                  </button>
-                </div>
-              </div>
+      {uploadId && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md bg-blue-50 px-3 py-2 text-sm text-blue-900">
+          <span>Showing entries from one book{bookName ? `: ${bookName}` : ''}.</span>
+          <button type="button" className="font-medium underline" onClick={() => updateParams({ uploadId: null, page: null })}>
+            Show all books
+          </button>
+        </div>
+      )}
+
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
+        {/* List of entries (hidden on small screens while an entry is open) */}
+        <section className={`card p-0 lg:w-80 lg:flex-none ${selected ? 'hidden lg:block' : ''}`} aria-label="Entries">
+          {listError ? <ErrorAlert error={listError} onRetry={loadItems} className="m-3" /> : null}
+          {loading && items.length === 0 ? (
+            <LoadingState />
+          ) : !listError && items.length === 0 ? (
+            <EmptyState title={tab === 'pending' ? 'Nothing waiting for review' : tab === 'skipped' ? 'No skipped entries' : 'Nothing added yet'}>
+              {tab === 'pending' ? (
+                <>
+                  Upload a scanned book on the <Link to="/documents" className="underline">Scanned register books</Link> page.
+                </>
+              ) : null}
+            </EmptyState>
+          ) : (
+            <ul className="max-h-[70vh] divide-y divide-gray-200 overflow-y-auto">
+              {items.map((item) => (
+                <li key={item.id}>
+                  <ItemButton item={item} active={selected?.id === item.id} onClick={() => setSelected(item)} />
+                </li>
+              ))}
+            </ul>
+          )}
+          <Pagination page={page} total={total} limit={PAGE_SIZE} onPageChange={(p) => updateParams({ page: String(p) })} />
+        </section>
+
+        {/* The open entry */}
+        <section className={`min-w-0 flex-1 ${selected ? '' : 'hidden lg:block'}`} aria-label="Entry details">
+          {selected ? (
+            <ReviewDetail
+              key={selected.id}
+              item={selected}
+              onBack={() => setSelected(null)}
+              onChanged={(updated) => {
+                setSelected(updated);
+                refresh();
+              }}
+              onOpen={(item) => {
+                setSelected(item);
+                refresh();
+              }}
+              onNext={goNext}
+            />
+          ) : (
+            <div className="card text-center text-gray-600">
+              <p className="font-medium text-gray-800">Choose an entry from the list</p>
+              <p className="mt-1 text-sm">You will see the picture of the page next to the details to check.</p>
             </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}
 
-            <div className="flex-1 overflow-y-auto p-4">
-              <div className="grid grid-cols-2 gap-4">
-                {/* OCR Raw Text */}
-                <div className="bg-white rounded-lg shadow p-4">
-                  <h3 className="text-sm font-medium text-gray-900 mb-2">OCR Extracted Text</h3>
-                  <pre className="text-xs text-gray-600 whitespace-pre-wrap bg-gray-50 p-3 rounded max-h-64 overflow-y-auto font-mono">
-                    {selectedItem.rawOcrText || 'No text extracted'}
-                  </pre>
-                  {selectedItem.flaggedFields && selectedItem.flaggedFields.length > 0 && (
-                    <div className="mt-3">
-                      <p className="text-xs font-medium text-gray-700">Fields needing attention:</p>
-                      <div className="mt-1 flex flex-wrap gap-1">
-                        {selectedItem.flaggedFields.map((field) => (
-                          <span key={field} className="inline-flex items-center px-2 py-0.5 rounded text-xs bg-yellow-100 text-yellow-800">
-                            {field}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
+function ItemButton({ item, active, onClick }: { item: ReviewItem; active: boolean; onClick: () => void }) {
+  const flag = FLAG_LABELS[item.flagReason] || FLAG_LABELS.manual_review;
+  const suggestedName = [item.extractedData?.firstName, item.extractedData?.lastName].filter(Boolean).join(' ');
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-current={active ? 'true' : undefined}
+      className={`w-full p-3 text-left hover:bg-gray-50 ${active ? 'border-l-4 border-church-navy bg-blue-50' : 'border-l-4 border-transparent'}`}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-sm font-medium text-gray-900">
+          Page {item.pageNumber}
+          {item.uploadPageCount ? ` of ${item.uploadPageCount}` : ''}
+          {item.entryNumberOnPage && item.entryNumberOnPage !== '1' ? `, entry ${item.entryNumberOnPage}` : ''}
+        </span>
+        {item.status === 'pending' && <span className={`rounded px-2 py-0.5 text-xs font-medium ${flag.style}`}>{flag.label}</span>}
+      </div>
+      <div className="mt-0.5 text-xs text-gray-500">
+        {sacramentLabel(item.registerType)}
+        {item.bookVolume ? ` · ${item.bookVolume}` : ''}
+      </div>
+      <div className="mt-0.5 truncate text-xs text-gray-500">{item.originalFilename}</div>
+      {item.status === 'created_record' ? (
+        <div className="mt-1 text-sm text-gray-800">
+          {item.personName} <span className="text-gray-500">· {item.entryNumber}</span>
+        </div>
+      ) : suggestedName ? (
+        <div className="mt-1 text-sm text-gray-700">{suggestedName}</div>
+      ) : null}
+    </button>
+  );
+}
 
-                {/* Editable Fields */}
-                <div className="bg-white rounded-lg shadow p-4">
-                  <h3 className="text-sm font-medium text-gray-900 mb-3">Corrected Data</h3>
-                  <div className="space-y-3">
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs font-medium text-gray-700">First Name *</label>
-                        <input
-                          type="text"
-                          value={editedData.firstName || ''}
-                          onChange={(e) => setEditedData({ ...editedData, firstName: e.target.value })}
-                          className={`mt-1 block w-full rounded-md shadow-sm text-sm ${
-                            selectedItem.flaggedFields?.includes('firstName')
-                              ? 'border-yellow-300 focus:border-yellow-500 focus:ring-yellow-500'
-                              : 'border-gray-300 focus:border-indigo-500 focus:ring-indigo-500'
-                          }`}
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-medium text-gray-700">Last Name *</label>
-                        <input
-                          type="text"
-                          value={editedData.lastName || ''}
-                          onChange={(e) => setEditedData({ ...editedData, lastName: e.target.value })}
-                          className={`mt-1 block w-full rounded-md shadow-sm text-sm ${
-                            selectedItem.flaggedFields?.includes('lastName')
-                              ? 'border-yellow-300 focus:border-yellow-500 focus:ring-yellow-500'
-                              : 'border-gray-300 focus:border-indigo-500 focus:ring-indigo-500'
-                          }`}
-                        />
-                      </div>
-                    </div>
+// ============================================================================
+// One entry: page picture, text, and the form
+// ============================================================================
 
-                    <div>
-                      <label className="block text-xs font-medium text-gray-700">Middle Name</label>
-                      <input
-                        type="text"
-                        value={editedData.middleName || ''}
-                        onChange={(e) => setEditedData({ ...editedData, middleName: e.target.value })}
-                        className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 text-sm"
-                      />
-                    </div>
+function PagePicture({ uploadId, page }: { uploadId: string; page: number }) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [zoomed, setZoomed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs font-medium text-gray-700">Date *</label>
-                        <input
-                          type="text"
-                          value={editedData.date || ''}
-                          onChange={(e) => setEditedData({ ...editedData, date: e.target.value })}
-                          placeholder="MM/DD/YYYY"
-                          className={`mt-1 block w-full rounded-md shadow-sm text-sm ${
-                            selectedItem.flaggedFields?.includes('date')
-                              ? 'border-yellow-300 focus:border-yellow-500 focus:ring-yellow-500'
-                              : 'border-gray-300 focus:border-indigo-500 focus:ring-indigo-500'
-                          }`}
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-medium text-gray-700">Entry Number</label>
-                        <input
-                          type="text"
-                          value={editedData.entryNumber || ''}
-                          onChange={(e) => setEditedData({ ...editedData, entryNumber: e.target.value })}
-                          className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 text-sm"
-                        />
-                      </div>
-                    </div>
+  useEffect(() => {
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    setUrl(null);
+    setError(null);
+    api
+      .getDocumentPageImageUrl(uploadId, page)
+      .then((u) => {
+        objectUrl = u;
+        if (cancelled) URL.revokeObjectURL(u);
+        else setUrl(u);
+      })
+      .catch((err) => !cancelled && setError(err));
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [uploadId, page, attempt]);
 
-                    <div>
-                      <label className="block text-xs font-medium text-gray-700">Minister</label>
-                      <input
-                        type="text"
-                        value={editedData.minister || ''}
-                        onChange={(e) => setEditedData({ ...editedData, minister: e.target.value })}
-                        className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 text-sm"
-                      />
-                    </div>
-
-                    {/* Sacrament-specific fields */}
-                    {selectedItem.registerType === 'baptism' && (
-                      <>
-                        <div>
-                          <label className="block text-xs font-medium text-gray-700">Godparents/Sponsors</label>
-                          <input
-                            type="text"
-                            value={editedData.sponsors || ''}
-                            onChange={(e) => setEditedData({ ...editedData, sponsors: e.target.value })}
-                            className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 text-sm"
-                          />
-                        </div>
-                        <div className="grid grid-cols-2 gap-3">
-                          <div>
-                            <label className="block text-xs font-medium text-gray-700">Father's Name</label>
-                            <input
-                              type="text"
-                              value={editedData.fatherName || ''}
-                              onChange={(e) => setEditedData({ ...editedData, fatherName: e.target.value })}
-                              className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 text-sm"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-xs font-medium text-gray-700">Mother's Maiden Name</label>
-                            <input
-                              type="text"
-                              value={editedData.motherMaidenName || ''}
-                              onChange={(e) => setEditedData({ ...editedData, motherMaidenName: e.target.value })}
-                              className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 text-sm"
-                            />
-                          </div>
-                        </div>
-                      </>
-                    )}
-
-                    {selectedItem.registerType === 'confirmation' && (
-                      <>
-                        <div>
-                          <label className="block text-xs font-medium text-gray-700">Confirmation Name</label>
-                          <input
-                            type="text"
-                            value={editedData.confirmationName || ''}
-                            onChange={(e) => setEditedData({ ...editedData, confirmationName: e.target.value })}
-                            className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 text-sm"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-medium text-gray-700">Sponsor</label>
-                          <input
-                            type="text"
-                            value={editedData.sponsors || ''}
-                            onChange={(e) => setEditedData({ ...editedData, sponsors: e.target.value })}
-                            className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 text-sm"
-                          />
-                        </div>
-                      </>
-                    )}
-
-                    {selectedItem.registerType === 'marriage' && (
-                      <>
-                        <div>
-                          <label className="block text-xs font-medium text-gray-700">Spouse Name</label>
-                          <input
-                            type="text"
-                            value={editedData.spouseName || ''}
-                            onChange={(e) => setEditedData({ ...editedData, spouseName: e.target.value })}
-                            className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 text-sm"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-medium text-gray-700">Witnesses</label>
-                          <input
-                            type="text"
-                            value={editedData.witnesses || ''}
-                            onChange={(e) => setEditedData({ ...editedData, witnesses: e.target.value })}
-                            className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 text-sm"
-                          />
-                        </div>
-                      </>
-                    )}
-
-                    {selectedItem.registerType === 'death' && (
-                      <>
-                        <div>
-                          <label className="block text-xs font-medium text-gray-700">Date of Death</label>
-                          <input
-                            type="text"
-                            value={editedData.dateOfDeath || ''}
-                            onChange={(e) => setEditedData({ ...editedData, dateOfDeath: e.target.value })}
-                            className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 text-sm"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-medium text-gray-700">Place of Burial</label>
-                          <input
-                            type="text"
-                            value={editedData.placeOfBurial || ''}
-                            onChange={(e) => setEditedData({ ...editedData, placeOfBurial: e.target.value })}
-                            className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 text-sm"
-                          />
-                        </div>
-                      </>
-                    )}
-                  </div>
-                </div>
-              </div>
-            </div>
-          </>
-        ) : (
-          <div className="flex-1 flex items-center justify-center text-gray-500">
-            <div className="text-center">
-              <svg className="mx-auto h-12 w-12 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-              </svg>
-              <h3 className="mt-2 text-sm font-medium text-gray-900">Select an item to review</h3>
-              <p className="mt-1 text-sm text-gray-500">
-                Choose an entry from the queue to correct and create a record
-              </p>
-            </div>
+  return (
+    <div className="card p-3">
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold text-gray-900">Picture of page {page}</h3>
+        {url && (
+          <div className="flex gap-3 text-sm">
+            <button type="button" className="text-church-navy underline" onClick={() => setZoomed((z) => !z)}>
+              {zoomed ? 'Fit to width' : 'Zoom in'}
+            </button>
+            <a href={url} target="_blank" rel="noreferrer" className="text-church-navy underline">
+              Open in new tab
+            </a>
           </div>
         )}
+      </div>
+      {error ? (
+        <ErrorAlert error={error} onRetry={() => setAttempt((a) => a + 1)} />
+      ) : !url ? (
+        <LoadingState label="Loading the page picture..." />
+      ) : (
+        <div className={`rounded border border-gray-200 bg-gray-100 ${zoomed ? 'max-h-[80vh] overflow-auto' : 'max-h-[80vh] overflow-y-auto'}`}>
+          <img src={url} alt={`Scanned page ${page}`} className={zoomed ? 'max-w-none' : 'w-full'} style={zoomed ? { width: '200%' } : undefined} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TextOnPage({ item }: { item: ReviewItem }) {
+  const confidence = item.confidenceScore !== null ? Math.round(item.confidenceScore) : null;
+  return (
+    <details className="card p-3" open={!!item.rawOcrText && item.rawOcrText.length < 1500}>
+      <summary className="cursor-pointer text-sm font-semibold text-gray-900">Text the computer read from this page</summary>
+      <p className="mt-2 text-xs text-gray-600">
+        {item.textSource === 'text'
+          ? 'This page already contained typed text in the file.'
+          : `Read from the picture${confidence !== null ? ` (the computer was about ${confidence}% sure)` : ''}. Handwriting is often misread: always trust the picture.`}
+      </p>
+      <pre className="mt-2 max-h-72 overflow-y-auto whitespace-pre-wrap rounded bg-gray-50 p-3 font-mono text-xs text-gray-700">
+        {item.rawOcrText || 'No text could be read from this page.'}
+      </pre>
+    </details>
+  );
+}
+
+function DateField({
+  id,
+  label,
+  value,
+  onChange,
+  required,
+  check,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+  required?: boolean;
+  check: DateCheck;
+}) {
+  return (
+    <Field id={id} label={label} required={required}>
+      <input
+        id={id}
+        className={`input ${check.problem ? 'border-red-400' : ''}`}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder="MM/DD/YYYY"
+        aria-invalid={!!check.problem}
+        aria-describedby={`${id}-reads`}
+      />
+      <p id={`${id}-reads`} className={`mt-1 text-xs ${check.problem ? 'text-red-700' : 'text-gray-500'}`} aria-live="polite">
+        {check.problem ? check.problem : check.iso ? `Reads as ${formatDateLong(check.iso)}` : ''}
+      </p>
+    </Field>
+  );
+}
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <fieldset className="space-y-3">
+      <legend className="mb-1 text-sm font-semibold uppercase tracking-wide text-gray-500">{title}</legend>
+      {children}
+    </fieldset>
+  );
+}
+
+function ReviewDetail({
+  item,
+  onBack,
+  onChanged,
+  onOpen,
+  onNext,
+}: {
+  item: ReviewItem;
+  onBack: () => void;
+  onChanged: (item: ReviewItem) => void;
+  onOpen: (item: ReviewItem) => void;
+  onNext: () => void;
+}) {
+  const { user, parish } = useAuth();
+  const parishName = parish?.name || user?.parishName || 'your parish';
+  const type = item.registerType;
+  const [form, setForm] = useState<ReviewForm>(() => initialForm(item));
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [result, setResult] = useState<CreateRecordResult | null>(null);
+  const [candidates, setCandidates] = useState<DuplicateCandidate[] | null>(null);
+  const [duplicateCheckFailed, setDuplicateCheckFailed] = useState(false);
+  const [existing, setExisting] = useState<DuplicateCandidate | null>(null);
+
+  const set = <K extends keyof ReviewForm>(key: K, value: ReviewForm[K]) => {
+    setForm((f) => ({ ...f, [key]: value }));
+    setNotice(null);
+    // A changed name or birth date needs a fresh check for people already in the records
+    if (key === 'firstName' || key === 'lastName' || key === 'dateOfBirth') {
+      setCandidates(null);
+      setDuplicateCheckFailed(false);
+    }
+  };
+  const text = (key: keyof ReviewForm) => ({
+    value: form[key] as string,
+    onChange: (e: { target: { value: string } }) => set(key, e.target.value as never),
+  });
+
+  const birth = useMemo(() => checkDate(form.dateOfBirth), [form.dateOfBirth]);
+  const sacramentDate = useMemo(() => checkDate(form.date, false), [form.date]);
+  const burial = useMemo(() => checkDate(form.burialDate), [form.burialDate]);
+  const showNoticeChoice = NOTICE_TYPES.includes(type) && !form.baptizedHere && !existing;
+
+  // ---------------------------------------------------------------- actions
+  const run = async (label: string, fn: () => Promise<void>) => {
+    setBusy(label);
+    setError(null);
+    try {
+      await fn();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const saveDraft = () =>
+    run('draft', async () => {
+      const updated = (await api.updateReviewItem(item.id, { correctedData: form })) as ReviewItem;
+      setNotice('Your changes are saved. You can come back to this entry later.');
+      onChanged(updated);
+    });
+
+  const skip = () =>
+    run('skip', async () => {
+      const updated = (await api.skipReviewItem(item.id, 'Skipped during review')) as ReviewItem;
+      onChanged(updated);
+    });
+
+  const restore = () =>
+    run('restore', async () => {
+      const updated = (await api.restoreReviewItem(item.id)) as ReviewItem;
+      onChanged(updated);
+    });
+
+  const anotherEntry = () =>
+    run('another', async () => {
+      // Not in api.ts yet: POST /documents/review-queue/:id/another-entry
+      const created = await request<ReviewItem>('POST', `/documents/review-queue/${item.id}/another-entry`);
+      onOpen(created);
+    });
+
+  const problems = (): string[] => {
+    const list: string[] = [];
+    if (!existing) {
+      if (!form.firstName.trim()) list.push('Enter the first name.');
+      if (!form.lastName.trim()) list.push('Enter the last name.');
+      if (birth.problem) list.push(`Date of birth: ${birth.problem}`);
+    }
+    if (sacramentDate.problem) list.push(`${DATE_LABELS[type]}: ${sacramentDate.problem === 'Required' ? 'enter the date.' : sacramentDate.problem}`);
+    if (birth.iso && sacramentDate.iso && birth.iso > sacramentDate.iso) list.push(`The date of birth is after the ${DATE_LABELS[type].toLowerCase()}.`);
+    if (!form.ministerNotLegible && !form.minister.trim()) list.push('Enter the minister, or tick "Not legible" if the name cannot be read.');
+    if (type === 'death' && burial.problem) list.push(`Burial date: ${burial.problem}`);
+    return list;
+  };
+
+  const create = async (personChoice: DuplicateCandidate | null) => {
+    const details: Record<string, string> = {};
+    if (type === 'baptism' && form.sponsors.trim()) details.sponsors = form.sponsors.trim();
+    if (type === 'confirmation') {
+      if (form.confirmationName.trim()) details.confirmationName = form.confirmationName.trim();
+      if (form.sponsors.trim()) details.sponsor = form.sponsors.trim();
+    }
+    if (type === 'marriage') {
+      if (form.spouseName.trim()) details.spouseName = form.spouseName.trim();
+      if (form.witnesses.trim()) details.witnesses = form.witnesses.trim();
+    }
+    if (type === 'death') {
+      if (burial.iso) details.burialDate = burial.iso;
+      if (form.burialPlace.trim()) details.burialPlace = form.burialPlace.trim();
+    }
+    const payload = {
+      existingPersonId: personChoice?.id,
+      person: personChoice
+        ? undefined
+        : {
+            firstName: form.firstName,
+            middleName: form.middleName,
+            lastName: form.lastName,
+            maidenName: form.maidenName,
+            dateOfBirth: birth.iso || '',
+            placeOfBirth: form.placeOfBirth,
+            fatherName: form.fatherName,
+            motherMaidenName: form.motherMaidenName,
+            isBaptizedHere: type === 'baptism' ? true : form.baptizedHere,
+            baptismChurch: form.baptizedHere ? '' : form.baptismChurch,
+            baptismChurchCity: form.baptizedHere ? '' : form.baptismChurchCity,
+          },
+      event: {
+        date: sacramentDate.iso,
+        church: form.church,
+        churchCity: form.churchCity,
+        minister: form.ministerNotLegible ? '' : form.minister,
+        ministerNotLegible: form.ministerNotLegible,
+        ministerType: form.ministerType,
+        entryNumber: form.entryNumber,
+        remarks: form.remarks,
+        sendNotice: form.sendNotice,
+        details,
+      },
+    };
+    const created = (await api.createRecordFromReviewItem(item.id, payload)) as CreateRecordResult;
+    clientLog.info('record created from scanned page', { context: { reviewItemId: item.id, eventId: created.eventId } });
+    setResult(created);
+    setCandidates(null);
+    onChanged(created.item);
+  };
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const list = problems();
+    if (list.length) {
+      setError(list.join(' '));
+      return;
+    }
+    run('create', async () => {
+      if (existing) return create(existing);
+      // Before adding a new person, look for someone already in the records
+      if (candidates === null && !duplicateCheckFailed) {
+        let found: DuplicateCandidate[] = [];
+        try {
+          found = (await api.findPossibleDuplicates({
+            firstName: form.firstName.trim(),
+            lastName: form.lastName.trim(),
+            dateOfBirth: birth.iso || undefined,
+          })) as DuplicateCandidate[];
+        } catch (err) {
+          setDuplicateCheckFailed(true);
+          throw err;
+        }
+        if (found.length > 0) {
+          setCandidates(found);
+          return;
+        }
+      }
+      await create(null);
+    });
+  };
+
+  // ---------------------------------------------------------------- view
+  const header = (
+    <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+      <div>
+        <button type="button" onClick={onBack} className="mb-2 text-sm text-church-navy underline lg:hidden">
+          Back to the list
+        </button>
+        <h2 className="text-lg font-semibold text-gray-900">
+          {sacramentLabel(type)} register, page {item.pageNumber}
+          {item.uploadPageCount ? ` of ${item.uploadPageCount}` : ''}
+          {item.entryNumberOnPage && item.entryNumberOnPage !== '1' ? `, entry ${item.entryNumberOnPage}` : ''}
+        </h2>
+        <p className="text-sm text-gray-600">
+          {item.originalFilename}
+          {item.bookVolume ? ` · ${item.bookVolume}` : ''}
+          {item.bookYears ? ` · ${item.bookYears}` : ''}
+        </p>
+      </div>
+    </div>
+  );
+
+  const pictureAndText = (
+    <div className="space-y-4">
+      <PagePicture uploadId={item.documentUploadId} page={item.pageNumber} />
+      <TextOnPage item={item} />
+    </div>
+  );
+
+  if (item.status !== 'pending' || result) {
+    return (
+      <div className="space-y-4">
+        {header}
+        {error ? <ErrorAlert error={error} /> : null}
+        {item.status === 'created_record' && (
+          <SuccessAlert>
+            <p className="font-medium">
+              {result ? 'Added to the register. ' : ''}
+              Entry {item.entryNumber || result?.entryNumber} for {item.personName || result?.personName}
+              {item.eventDate ? ` (${formatDate(item.eventDate)})` : ''}.
+            </p>
+            {result?.notificationIds.length ? (
+              <p className="mt-1">
+                A notice to the parish of baptism was created. Send it from <Link to="/notifications" className="underline">Notifications</Link>.
+              </p>
+            ) : null}
+            <div className="mt-3 flex flex-wrap gap-2">
+              {item.personId && (
+                <Link to={`/persons/${item.personId}`} className="btn btn-secondary text-sm">
+                  Open person
+                </Link>
+              )}
+              <button type="button" className="btn btn-secondary text-sm" onClick={anotherEntry} disabled={!!busy}>
+                Add another entry from this page
+              </button>
+              {result && (
+                <button type="button" className="btn btn-primary text-sm" onClick={onNext} disabled={!!busy}>
+                  Next entry
+                </button>
+              )}
+            </div>
+          </SuccessAlert>
+        )}
+        {result?.warnings.map((w) => (
+          <WarningAlert key={w}>{w}</WarningAlert>
+        ))}
+        {item.status === 'skipped' && (
+          <div className="card">
+            <p className="text-gray-800">This entry was skipped{item.notes ? `: ${item.notes}` : '.'}</p>
+            <button type="button" className="btn btn-primary mt-3" onClick={restore} disabled={!!busy}>
+              {busy === 'restore' ? 'Restoring...' : 'Restore to the review list'}
+            </button>
+          </div>
+        )}
+        {pictureAndText}
+      </div>
+    );
+  }
+
+  const typeFields: ReactNode = (
+    <>
+      {type === 'baptism' && (
+        <Field id="sponsors" label="Godparents (sponsors)">
+          <input id="sponsors" className="input" {...text('sponsors')} />
+        </Field>
+      )}
+      {type === 'confirmation' && (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <Field id="confirmationName" label="Confirmation name">
+            <input id="confirmationName" className="input" {...text('confirmationName')} />
+          </Field>
+          <Field id="sponsor" label="Sponsor">
+            <input id="sponsor" className="input" {...text('sponsors')} />
+          </Field>
+        </div>
+      )}
+      {type === 'marriage' && (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <Field id="spouseName" label="Spouse's full name">
+            <input id="spouseName" className="input" {...text('spouseName')} />
+          </Field>
+          <Field id="witnesses" label="Witnesses">
+            <input id="witnesses" className="input" {...text('witnesses')} />
+          </Field>
+        </div>
+      )}
+      {type === 'death' && (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <DateField id="burialDate" label="Date of burial" value={form.burialDate} onChange={(v) => set('burialDate', v)} check={burial} />
+          <Field id="burialPlace" label="Place of burial">
+            <input id="burialPlace" className="input" {...text('burialPlace')} />
+          </Field>
+        </div>
+      )}
+    </>
+  );
+
+  return (
+    <div className="space-y-4">
+      {header}
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+        {pictureAndText}
+
+        <form onSubmit={submit} className="card space-y-5" noValidate>
+          <Section title={type === 'marriage' ? 'Person (one of the spouses)' : 'Person'}>
+            {existing ? (
+              <div className="rounded-md bg-blue-50 p-3 text-sm text-blue-900">
+                Adding this entry to <strong>{existing.name}</strong>
+                {existing.dateOfBirth ? `, born ${formatDate(existing.dateOfBirth)}` : ''}, who is already in your records.
+                <button type="button" className="ml-2 underline" onClick={() => setExisting(null)}>
+                  Change
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <Field id="firstName" label="First name" required>
+                    <input id="firstName" className="input" {...text('firstName')} autoComplete="off" />
+                  </Field>
+                  <Field id="middleName" label="Middle name">
+                    <input id="middleName" className="input" {...text('middleName')} autoComplete="off" />
+                  </Field>
+                  <Field id="lastName" label="Last name" required>
+                    <input id="lastName" className="input" {...text('lastName')} autoComplete="off" />
+                  </Field>
+                </div>
+                {(type === 'marriage' || type === 'death') && (
+                  <Field id="maidenName" label="Maiden name (if different)">
+                    <input id="maidenName" className="input" {...text('maidenName')} />
+                  </Field>
+                )}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <DateField id="dateOfBirth" label="Date of birth" value={form.dateOfBirth} onChange={(v) => set('dateOfBirth', v)} check={birth} />
+                  <Field id="placeOfBirth" label="Place of birth">
+                    <input id="placeOfBirth" className="input" {...text('placeOfBirth')} />
+                  </Field>
+                  <Field id="fatherName" label="Father's full name">
+                    <input id="fatherName" className="input" {...text('fatherName')} />
+                  </Field>
+                  <Field id="motherMaidenName" label="Mother's maiden name">
+                    <input id="motherMaidenName" className="input" {...text('motherMaidenName')} />
+                  </Field>
+                </div>
+                {type !== 'baptism' && (
+                  <div className="space-y-3 rounded-md bg-gray-50 p-3">
+                    <label className="flex items-center gap-2 text-sm text-gray-800">
+                      <input type="checkbox" checked={form.baptizedHere} onChange={(e) => set('baptizedHere', e.target.checked)} />
+                      Baptized at this parish ({parishName})
+                    </label>
+                    {!form.baptizedHere && (
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <Field id="baptismChurch" label="Church of baptism" hint="Used to notify the parish that keeps the baptism record.">
+                          <input id="baptismChurch" className="input" {...text('baptismChurch')} />
+                        </Field>
+                        <Field id="baptismChurchCity" label="City of that church">
+                          <input id="baptismChurchCity" className="input" {...text('baptismChurchCity')} />
+                        </Field>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </Section>
+
+          <Section title={sacramentLabel(type)}>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <DateField id="date" label={DATE_LABELS[type]} value={form.date} onChange={(v) => set('date', v)} check={sacramentDate} required />
+              <Field id="entryNumber" label="Entry number in the book" hint="Copy it as written. Leave blank to number it automatically.">
+                <input id="entryNumber" className="input" {...text('entryNumber')} />
+              </Field>
+              <Field id="church" label="Church">
+                <input id="church" className="input" {...text('church')} placeholder={parishName} />
+              </Field>
+              <Field id="churchCity" label="City">
+                <input id="churchCity" className="input" {...text('churchCity')} />
+              </Field>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="sm:col-span-2">
+                <Field id="minister" label="Minister" required={!form.ministerNotLegible}>
+                  <input id="minister" className="input" {...text('minister')} disabled={form.ministerNotLegible} placeholder={form.ministerNotLegible ? 'Will be saved as "Not recorded"' : ''} />
+                </Field>
+                <label className="mt-1 flex items-center gap-2 text-sm text-gray-700">
+                  <input type="checkbox" checked={form.ministerNotLegible} onChange={(e) => set('ministerNotLegible', e.target.checked)} />
+                  Not legible (the name cannot be read)
+                </label>
+              </div>
+              <Field id="ministerType" label="Minister was a">
+                <select id="ministerType" className="input" value={form.ministerType} onChange={(e) => set('ministerType', e.target.value as ReviewForm['ministerType'])}>
+                  <option value="priest">Priest</option>
+                  <option value="deacon">Deacon</option>
+                  <option value="bishop">Bishop</option>
+                </select>
+              </Field>
+            </div>
+            {typeFields}
+            <Field id="remarks" label="Remarks (optional)">
+              <textarea id="remarks" className="input" rows={2} {...text('remarks')} />
+            </Field>
+            {showNoticeChoice && (
+              <label className="flex items-start gap-2 text-sm text-gray-800">
+                <input type="checkbox" className="mt-1" checked={form.sendNotice} onChange={(e) => set('sendNotice', e.target.checked)} />
+                <span>
+                  Prepare a notice to the parish of baptism
+                  <span className="block text-xs text-gray-500">
+                    Untick this if the parish of baptism was already told when this entry was first written.
+                  </span>
+                </span>
+              </label>
+            )}
+          </Section>
+
+          {candidates && candidates.length > 0 && (
+            <div className="rounded-md border border-yellow-300 bg-yellow-50 p-3 text-sm" role="alert">
+              <p className="font-medium text-yellow-900">These people are already in your records. Is this entry for one of them?</p>
+              <ul className="mt-2 space-y-2">
+                {candidates.map((c) => (
+                  <li key={c.id} className="flex flex-wrap items-center justify-between gap-2 rounded bg-white p-2">
+                    <span>
+                      <strong>{c.name}</strong>
+                      {c.dateOfBirth ? `, born ${formatDate(c.dateOfBirth)}` : ''}
+                      {c.baptismDate ? `, baptized ${formatDate(c.baptismDate)}` : ''}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-primary text-sm"
+                      disabled={!!busy}
+                      onClick={() => {
+                        setExisting(c);
+                        run('create', () => create(c));
+                      }}
+                    >
+                      Yes, add to this person
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <button type="button" className="btn btn-secondary mt-3 text-sm" disabled={!!busy} onClick={() => run('create', () => create(null))}>
+                No, this is a different person
+              </button>
+            </div>
+          )}
+
+          {error ? <ErrorAlert error={error} /> : null}
+          {duplicateCheckFailed && !candidates && (
+            <WarningAlert>
+              We could not check for people already in your records.{' '}
+              <button type="button" className="underline" onClick={() => run('create', () => create(null))} disabled={!!busy}>
+                Add as a new person anyway
+              </button>
+            </WarningAlert>
+          )}
+          {notice && <SuccessAlert>{notice}</SuccessAlert>}
+
+          <div className="flex flex-wrap gap-2 border-t border-gray-200 pt-4">
+            <button type="submit" className="btn btn-success" disabled={!!busy}>
+              {busy === 'create' ? 'Adding...' : `Add to the ${sacramentLabel(type)} register`}
+            </button>
+            <button type="button" className="btn btn-secondary" onClick={saveDraft} disabled={!!busy}>
+              {busy === 'draft' ? 'Saving...' : 'Save and finish later'}
+            </button>
+            <button type="button" className="btn btn-secondary" onClick={skip} disabled={!!busy}>
+              {busy === 'skip' ? 'Skipping...' : 'Skip this entry'}
+            </button>
+            <button type="button" className="btn btn-secondary" onClick={anotherEntry} disabled={!!busy}>
+              This page has another entry
+            </button>
+          </div>
+        </form>
       </div>
     </div>
   );

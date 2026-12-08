@@ -209,7 +209,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!isAuthenticated) return;
     let lastWrite = 0;
-    const onActivity = () => {
+    let lastX = -1;
+    let lastY = -1;
+    const onActivity = (e: Event) => {
+      // Browsers send "mousemove" when the page changes under a resting pointer; only real movement counts
+      if (e.type === 'mousemove') {
+        const { clientX, clientY } = e as MouseEvent;
+        if (clientX === lastX && clientY === lastY) return;
+        lastX = clientX;
+        lastY = clientY;
+      }
       const now = Date.now();
       localActivityRef.current = now;
       if (now - lastWrite > ACTIVITY_WRITE_EVERY_MS) {
@@ -229,7 +238,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setIdleSecondsLeft((current) => (current === null ? current : null));
       }
     };
-    const events: (keyof WindowEventMap)[] = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'wheel', 'scroll'];
+    // No 'scroll': the app scrolls by itself sometimes. Wheel, keys, touch and clicks cover a person scrolling.
+    const events: (keyof WindowEventMap)[] = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'wheel'];
     events.forEach((name) => window.addEventListener(name, onActivity, { passive: true, capture: true }));
     const timer = window.setInterval(check, CHECK_EVERY_MS);
     const onVisible = () => {

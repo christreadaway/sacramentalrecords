@@ -1,466 +1,490 @@
-import { useState, useCallback } from 'react';
+import { DragEvent, FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import api, { errorMessage } from '../utils/api';
+import { clientLog } from '../utils/logger';
+import { formatDateTime } from '../utils/dates';
+import { useAuth } from '../contexts/AuthContext';
+import { EmptyState, ErrorAlert, Field, LoadingState, Pagination, SuccessAlert } from '../components/ui';
+import {
+  READING_LANGUAGE_OPTIONS,
+  REGISTER_OPTIONS,
+  type DocumentUploadItem,
+  type Paged,
+  type RegisterType,
+} from '../types/documents';
 
-const REGISTER_TYPES = [
-  { value: 'baptism', label: 'Baptismal Register' },
-  { value: 'first_communion', label: 'First Communion Register' },
-  { value: 'confirmation', label: 'Confirmation Register' },
-  { value: 'marriage', label: 'Marriage Register' },
-  { value: 'death', label: 'Death Register' },
-];
+const PAGE_SIZE = 10;
+const POLL_MS = 3000;
+const MAX_BYTES = 100 * 1024 * 1024;
+const ACCEPTED_EXTENSIONS = ['pdf', 'png', 'jpg', 'jpeg', 'tif', 'tiff'];
 
-interface UploadFormData {
-  registerType: string;
-  firstPageDate: string;
-  lastPageDate: string;
-  firstEntryNumber: string;
-  lastEntryNumber: string;
+interface BookDetails {
+  registerType: RegisterType | '';
+  ocrLanguage: string;
   bookVolume: string;
   bookYears: string;
+  firstEntryNumber: string;
+  lastEntryNumber: string;
+  firstPageDate: string;
+  lastPageDate: string;
   description: string;
 }
 
-interface DocumentUpload {
-  id: string;
-  registerType: string;
-  originalFilename: string;
-  status: string;
-  pageCount: number | null;
-  recordsExtracted: number;
-  recordsFlagged: number;
-  bookVolume: string | null;
-  bookYears: string | null;
-  createdAt: string;
+const EMPTY_DETAILS: BookDetails = {
+  registerType: '',
+  ocrLanguage: 'eng',
+  bookVolume: '',
+  bookYears: '',
+  firstEntryNumber: '',
+  lastEntryNumber: '',
+  firstPageDate: '',
+  lastPageDate: '',
+  description: '',
+};
+
+function registerLabel(type: string): string {
+  return REGISTER_OPTIONS.find((o) => o.value === type)?.label || type;
+}
+
+function fileProblem(file: File): string | null {
+  const ext = file.name.split('.').pop()?.toLowerCase() || '';
+  if (!ACCEPTED_EXTENSIONS.includes(ext)) return 'Choose a PDF, JPEG, PNG or TIFF file.';
+  if (file.size > MAX_BYTES) return 'This file is larger than 100 MB. Scan the book in parts (for example 50 pages per file).';
+  if (file.size === 0) return 'This file is empty.';
+  return null;
+}
+
+function sizeLabel(bytes: number): string {
+  return bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
 export default function DocumentUpload() {
+  const { user } = useAuth();
+  const isAdmin = user?.role === 'admin';
+
+  // ---------------------------------------------------------------- upload form
   const [file, setFile] = useState<File | null>(null);
-  const [formData, setFormData] = useState<UploadFormData>({
-    registerType: '',
-    firstPageDate: '',
-    lastPageDate: '',
-    firstEntryNumber: '',
-    lastEntryNumber: '',
-    bookVolume: '',
-    bookYears: '',
-    description: '',
-  });
-  const [uploading, setUploading] = useState(false);
-  const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
-  const [uploads, setUploads] = useState<DocumentUpload[]>([]);
-  const [loadingUploads, setLoadingUploads] = useState(true);
+  const [details, setDetails] = useState<BookDetails>(EMPTY_DETAILS);
   const [dragActive, setDragActive] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [formError, setFormError] = useState<unknown>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
 
-  // Load existing uploads
-  const loadUploads = useCallback(async () => {
-    try {
-      const res = await fetch('/api/documents/uploads');
-      if (res.ok) {
-        const data = await res.json();
-        setUploads(data.data);
+  // ---------------------------------------------------------------- uploaded books
+  const [uploads, setUploads] = useState<DocumentUploadItem[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [loading, setLoading] = useState(true);
+  const [listError, setListError] = useState<unknown>(null);
+  const [rowError, setRowError] = useState<{ id: string; error: unknown } | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const loadingRef = useRef(false);
+
+  const loadUploads = useCallback(
+    async (quiet = false) => {
+      if (loadingRef.current) return;
+      loadingRef.current = true;
+      if (!quiet) setLoading(true);
+      try {
+        const result = (await api.getDocumentUploads({ page, limit: PAGE_SIZE })) as Paged<DocumentUploadItem>;
+        setUploads(result.data);
+        setTotal(result.total);
+        setListError(null);
+      } catch (err) {
+        setListError(err);
+      } finally {
+        loadingRef.current = false;
+        setLoading(false);
       }
-    } catch (err) {
-      console.error('Failed to load uploads:', err);
-    } finally {
-      setLoadingUploads(false);
-    }
-  }, []);
+    },
+    [page]
+  );
 
-  useState(() => {
+  useEffect(() => {
     loadUploads();
-  });
+  }, [loadUploads]);
 
-  const handleDrag = (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (e.type === 'dragenter' || e.type === 'dragover') {
-      setDragActive(true);
-    } else if (e.type === 'dragleave') {
-      setDragActive(false);
+  // While any book is being read, refresh every few seconds to show progress
+  const anyProcessing = uploads.some((u) => u.status === 'processing');
+  useEffect(() => {
+    if (!anyProcessing) return;
+    const timer = window.setInterval(() => loadUploads(true), POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [anyProcessing, loadUploads]);
+
+  const chooseFile = (candidate: File | undefined | null) => {
+    if (!candidate) return;
+    const problem = fileProblem(candidate);
+    if (problem) {
+      setFormError(problem);
+      return;
     }
+    setFormError(null);
+    setSuccess(null);
+    setFile(candidate);
   };
 
-  const handleDrop = (e: React.DragEvent) => {
+  const onDrag = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.type === 'dragenter' || e.type === 'dragover') setDragActive(true);
+    else if (e.type === 'dragleave' && e.currentTarget === e.target) setDragActive(false);
+  };
+
+  const onDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     e.stopPropagation();
     setDragActive(false);
-
-    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-      const droppedFile = e.dataTransfer.files[0];
-      if (isValidFile(droppedFile)) {
-        setFile(droppedFile);
-        setError('');
-      } else {
-        setError('Invalid file type. Please upload a PDF or image file (PNG, JPG, TIFF).');
-      }
+    const dropped = e.dataTransfer.files;
+    if (dropped.length > 1) {
+      setFormError('Drop one file at a time.');
+      return;
     }
+    chooseFile(dropped[0]);
   };
 
-  const isValidFile = (file: File) => {
-    const validTypes = ['application/pdf', 'image/png', 'image/jpeg', 'image/tiff'];
-    return validTypes.includes(file.type);
-  };
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      const selectedFile = e.target.files[0];
-      if (isValidFile(selectedFile)) {
-        setFile(selectedFile);
-        setError('');
-      } else {
-        setError('Invalid file type. Please upload a PDF or image file (PNG, JPG, TIFF).');
-      }
-    }
-  };
-
-  const handleSubmit = async (e: React.FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault();
-    setError('');
-    setSuccess('');
-
+    setFormError(null);
+    setSuccess(null);
+    if (!details.registerType) {
+      setFormError('Choose which register book this scan is from.');
+      return;
+    }
     if (!file) {
-      setError('Please select a file to upload.');
+      setFormError('Choose the scanned file to upload.');
       return;
     }
-
-    if (!formData.registerType) {
-      setError('Please select which register book this document contains.');
-      return;
+    const form = new FormData();
+    form.append('document', file);
+    for (const [key, value] of Object.entries(details)) {
+      if (value) form.append(key, value);
     }
-
     setUploading(true);
-
     try {
-      const formDataObj = new FormData();
-      formDataObj.append('document', file);
-      formDataObj.append('registerType', formData.registerType);
-      if (formData.firstPageDate) formDataObj.append('firstPageDate', formData.firstPageDate);
-      if (formData.lastPageDate) formDataObj.append('lastPageDate', formData.lastPageDate);
-      if (formData.firstEntryNumber) formDataObj.append('firstEntryNumber', formData.firstEntryNumber);
-      if (formData.lastEntryNumber) formDataObj.append('lastEntryNumber', formData.lastEntryNumber);
-      if (formData.bookVolume) formDataObj.append('bookVolume', formData.bookVolume);
-      if (formData.bookYears) formDataObj.append('bookYears', formData.bookYears);
-      if (formData.description) formDataObj.append('description', formData.description);
-
-      const res = await fetch('/api/documents/uploads', {
-        method: 'POST',
-        body: formDataObj,
-      });
-
-      if (!res.ok) {
-        const data = await res.json();
-        throw new Error(data.error || 'Upload failed');
+      const created = (await api.uploadDocument(form)) as DocumentUploadItem;
+      clientLog.info('scanned book uploaded', { context: { uploadId: created.id, fileType: created.fileType } });
+      try {
+        await api.processDocument(created.id);
+        setSuccess(`"${created.originalFilename}" was uploaded. The pages are being read now; you can follow the progress below.`);
+      } catch (err) {
+        setSuccess(`"${created.originalFilename}" was uploaded, but reading could not start: ${errorMessage(err)} Use Retry below.`);
       }
-
-      const uploadData = await res.json();
-      setSuccess(`Document uploaded successfully! File: ${uploadData.originalFilename}`);
       setFile(null);
-      setFormData({
-        registerType: '',
-        firstPageDate: '',
-        lastPageDate: '',
-        firstEntryNumber: '',
-        lastEntryNumber: '',
-        bookVolume: '',
-        bookYears: '',
-        description: '',
-      });
-
-      // Refresh uploads list
-      loadUploads();
-
-      // Start processing
-      await fetch(`/api/documents/uploads/${uploadData.id}/process`, { method: 'POST' });
-    } catch (err: any) {
-      setError(err.message || 'Failed to upload document');
+      setDetails((d) => ({ ...EMPTY_DETAILS, registerType: d.registerType, ocrLanguage: d.ocrLanguage }));
+      if (fileInput.current) fileInput.current.value = '';
+      if (page !== 1) setPage(1);
+      else await loadUploads(true);
+    } catch (err) {
+      setFormError(err);
     } finally {
       setUploading(false);
     }
   };
 
-  const startProcessing = async (uploadId: string) => {
+  const startReading = async (upload: DocumentUploadItem) => {
+    setBusyId(upload.id);
+    setRowError(null);
     try {
-      await fetch(`/api/documents/uploads/${uploadId}/process`, { method: 'POST' });
-      loadUploads();
+      await api.processDocument(upload.id);
+      await loadUploads(true);
     } catch (err) {
-      console.error('Failed to start processing:', err);
+      setRowError({ id: upload.id, error: err });
+    } finally {
+      setBusyId(null);
     }
   };
 
-  const getStatusBadge = (status: string) => {
-    const styles: Record<string, string> = {
-      pending: 'bg-yellow-100 text-yellow-800',
-      processing: 'bg-blue-100 text-blue-800',
-      completed: 'bg-green-100 text-green-800',
-      failed: 'bg-red-100 text-red-800',
-    };
-    return styles[status] || 'bg-gray-100 text-gray-800';
+  const viewOriginal = async (upload: DocumentUploadItem) => {
+    setRowError(null);
+    // Open the tab during the click so pop-up blockers allow it
+    const tab = window.open('', '_blank');
+    if (tab) tab.document.body.innerText = 'Opening the scan...';
+    try {
+      // Browsers cannot show TIFF, so use the page picture made from it
+      const url = await api.getDocumentPageImageUrl(upload.id, upload.fileType === 'tiff' ? 1 : undefined);
+      if (tab) tab.location.href = url;
+      else window.location.assign(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 5 * 60_000);
+    } catch (err) {
+      tab?.close();
+      setRowError({ id: upload.id, error: err });
+    }
   };
 
-  const getRegisterLabel = (type: string) => {
-    const found = REGISTER_TYPES.find(r => r.value === type);
-    return found ? found.label : type;
+  const remove = async (upload: DocumentUploadItem) => {
+    const created = upload.recordsCreated;
+    const ok = window.confirm(
+      `Delete "${upload.originalFilename}"?\n\n` +
+        'The scan and its review list will be removed.' +
+        (created > 0 ? ` The ${created} record${created === 1 ? '' : 's'} already added to the register will stay.` : '') +
+        '\n\nThis cannot be undone.'
+    );
+    if (!ok) return;
+    setBusyId(upload.id);
+    setRowError(null);
+    try {
+      await api.deleteDocumentUpload(upload.id);
+      setSuccess(`"${upload.originalFilename}" was deleted.`);
+      if (uploads.length === 1 && page > 1) setPage(page - 1);
+      else await loadUploads(true);
+    } catch (err) {
+      setRowError({ id: upload.id, error: err });
+    } finally {
+      setBusyId(null);
+    }
   };
+
+  const set = (key: keyof BookDetails) => (e: { target: { value: string } }) => setDetails((d) => ({ ...d, [key]: e.target.value }));
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
+    <div className="mx-auto max-w-5xl space-y-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900">Document Scanning & OCR</h1>
-          <p className="mt-1 text-sm text-gray-500">
-            Upload scanned sacramental record books for OCR processing
+          <h1 className="text-2xl font-bold text-gray-900">Scanned register books</h1>
+          <p className="mt-1 text-sm text-gray-600">
+            Upload scans of your old register books. Every page is read by the computer and placed in a review list, where you
+            check it against the picture of the page and add each entry to the register.
           </p>
         </div>
-        <Link
-          to="/documents/review"
-          className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-white bg-indigo-600 hover:bg-indigo-700"
-        >
-          Review Queue
+        <Link to="/documents/review" className="btn btn-primary whitespace-nowrap text-center">
+          Go to review list
         </Link>
       </div>
 
-      {/* Upload Form */}
-      <div className="bg-white shadow rounded-lg p-6">
-        <h2 className="text-lg font-medium text-gray-900 mb-4">Upload New Document</h2>
+      <section className="card" aria-labelledby="upload-heading">
+        <h2 id="upload-heading" className="mb-4 text-lg font-semibold text-gray-900">
+          Upload a scanned book
+        </h2>
 
-        {error && (
-          <div className="mb-4 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded">
-            {error}
-          </div>
-        )}
-
-        {success && (
-          <div className="mb-4 bg-green-50 border border-green-200 text-green-700 px-4 py-3 rounded">
-            {success}
-          </div>
-        )}
-
-        <form onSubmit={handleSubmit} className="space-y-6">
-          {/* Register Type Selection */}
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-2">
-              Register Book Type <span className="text-red-500">*</span>
-            </label>
-            <select
-              value={formData.registerType}
-              onChange={(e) => setFormData({ ...formData, registerType: e.target.value })}
-              className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
-              required
+        <form onSubmit={submit} className="space-y-5" noValidate>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <Field id="registerType" label="Which register book is this?" required>
+              <select id="registerType" className="input" value={details.registerType} onChange={set('registerType')}>
+                <option value="">Choose a register...</option>
+                {REGISTER_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field
+              id="ocrLanguage"
+              label="Language the book is written in"
+              hint="Helps the computer read typed or printed pages. Handwriting is often hard for it to read; you will type those details during review. The first time a language is used, this computer needs an internet connection to download it."
             >
-              <option value="">Select register type...</option>
-              {REGISTER_TYPES.map((type) => (
-                <option key={type.value} value={type.value}>
-                  {type.label}
-                </option>
-              ))}
-            </select>
+              <select id="ocrLanguage" className="input" value={details.ocrLanguage} onChange={set('ocrLanguage')}>
+                {READING_LANGUAGE_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </Field>
           </div>
 
-          {/* File Drop Zone */}
           <div
-            className={`relative border-2 border-dashed rounded-lg p-8 text-center ${
-              dragActive
-                ? 'border-indigo-500 bg-indigo-50'
-                : file
-                ? 'border-green-500 bg-green-50'
-                : 'border-gray-300 hover:border-gray-400'
+            onDragEnter={onDrag}
+            onDragOver={onDrag}
+            onDragLeave={onDrag}
+            onDrop={onDrop}
+            className={`rounded-lg border-2 border-dashed p-6 text-center transition-colors ${
+              dragActive ? 'border-church-navy bg-blue-50' : file ? 'border-green-500 bg-green-50' : 'border-gray-300'
             }`}
-            onDragEnter={handleDrag}
-            onDragLeave={handleDrag}
-            onDragOver={handleDrag}
-            onDrop={handleDrop}
           >
             <input
+              ref={fileInput}
+              id="scan-file"
               type="file"
-              accept=".pdf,.png,.jpg,.jpeg,.tiff,.tif"
-              onChange={handleFileChange}
-              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+              accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff,application/pdf,image/png,image/jpeg,image/tiff"
+              className="sr-only"
+              onChange={(e) => chooseFile(e.target.files?.[0])}
             />
             {file ? (
-              <div className="text-green-700">
-                <svg className="mx-auto h-12 w-12 mb-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-                </svg>
-                <p className="font-medium">{file.name}</p>
-                <p className="text-sm">{(file.size / 1024 / 1024).toFixed(2)} MB</p>
-                <p className="text-sm mt-2">Click or drag to replace</p>
+              <div className="text-green-800">
+                <p className="font-medium break-all">{file.name}</p>
+                <p className="text-sm">{sizeLabel(file.size)}</p>
               </div>
             ) : (
-              <div className="text-gray-500">
-                <svg className="mx-auto h-12 w-12 mb-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
-                </svg>
-                <p className="font-medium">Drop your scanned document here</p>
-                <p className="text-sm">or click to browse</p>
-                <p className="text-xs mt-2">PDF, PNG, JPG, or TIFF up to 100MB</p>
-              </div>
+              <p className="font-medium text-gray-700">Drag the scanned file here</p>
             )}
+            <label htmlFor="scan-file" className="btn btn-secondary mt-3 inline-block cursor-pointer">
+              {file ? 'Choose a different file' : 'Choose a file'}
+            </label>
+            <p className="mt-3 text-xs text-gray-500">
+              PDF works best for books with many pages. Pictures (JPEG, PNG, or single-page TIFF) hold one page each. Up to 100 MB.
+            </p>
           </div>
 
-          {/* Book Identification */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm font-medium text-gray-700">Book Volume</label>
-              <input
-                type="text"
-                value={formData.bookVolume}
-                onChange={(e) => setFormData({ ...formData, bookVolume: e.target.value })}
-                placeholder="e.g., Volume 3"
-                className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
-              />
+          <fieldset className="rounded-lg bg-gray-50 p-4">
+            <legend className="px-1 text-sm font-medium text-gray-700">About this book (optional, helps you find entries later)</legend>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <Field id="bookVolume" label="Book or volume number">
+                <input id="bookVolume" className="input" value={details.bookVolume} onChange={set('bookVolume')} placeholder="For example: Volume 3" />
+              </Field>
+              <Field id="bookYears" label="Years the book covers">
+                <input id="bookYears" className="input" value={details.bookYears} onChange={set('bookYears')} placeholder="For example: 1950 to 1955" />
+              </Field>
+              <Field id="firstEntryNumber" label="First entry number in this scan">
+                <input id="firstEntryNumber" className="input" value={details.firstEntryNumber} onChange={set('firstEntryNumber')} />
+              </Field>
+              <Field id="lastEntryNumber" label="Last entry number in this scan">
+                <input id="lastEntryNumber" className="input" value={details.lastEntryNumber} onChange={set('lastEntryNumber')} />
+              </Field>
+              <Field id="firstPageDate" label="Date on the first page">
+                <input id="firstPageDate" className="input" value={details.firstPageDate} onChange={set('firstPageDate')} placeholder="For example: January 1950" />
+              </Field>
+              <Field id="lastPageDate" label="Date on the last page">
+                <input id="lastPageDate" className="input" value={details.lastPageDate} onChange={set('lastPageDate')} placeholder="For example: December 1955" />
+              </Field>
             </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700">Book Years</label>
-              <input
-                type="text"
-                value={formData.bookYears}
-                onChange={(e) => setFormData({ ...formData, bookYears: e.target.value })}
-                placeholder="e.g., 1950-1975"
-                className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
-              />
+            <div className="mt-4">
+              <Field id="description" label="Notes">
+                <textarea id="description" className="input" rows={2} value={details.description} onChange={set('description')} />
+              </Field>
             </div>
-          </div>
+          </fieldset>
 
-          {/* Page Range Identification */}
-          <div className="bg-gray-50 rounded-lg p-4">
-            <h3 className="text-sm font-medium text-gray-700 mb-3">Page Range (for locating records)</h3>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-medium text-gray-600">First Page Date</label>
-                <input
-                  type="text"
-                  value={formData.firstPageDate}
-                  onChange={(e) => setFormData({ ...formData, firstPageDate: e.target.value })}
-                  placeholder="e.g., January 1950"
-                  className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-gray-600">Last Page Date</label>
-                <input
-                  type="text"
-                  value={formData.lastPageDate}
-                  onChange={(e) => setFormData({ ...formData, lastPageDate: e.target.value })}
-                  placeholder="e.g., December 1975"
-                  className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-gray-600">First Entry Number</label>
-                <input
-                  type="text"
-                  value={formData.firstEntryNumber}
-                  onChange={(e) => setFormData({ ...formData, firstEntryNumber: e.target.value })}
-                  placeholder="e.g., 1"
-                  className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-gray-600">Last Entry Number</label>
-                <input
-                  type="text"
-                  value={formData.lastEntryNumber}
-                  onChange={(e) => setFormData({ ...formData, lastEntryNumber: e.target.value })}
-                  placeholder="e.g., 500"
-                  className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
-                />
-              </div>
-            </div>
-          </div>
+          {formError ? <ErrorAlert error={formError} /> : null}
+          {success && <SuccessAlert>{success}</SuccessAlert>}
 
-          {/* Description */}
-          <div>
-            <label className="block text-sm font-medium text-gray-700">Description (optional)</label>
-            <textarea
-              value={formData.description}
-              onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-              rows={2}
-              placeholder="Any additional notes about this document..."
-              className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
-            />
-          </div>
-
-          <button
-            type="submit"
-            disabled={uploading || !file || !formData.registerType}
-            className="w-full inline-flex justify-center py-3 px-4 border border-transparent shadow-sm text-sm font-medium rounded-md text-white bg-indigo-600 hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            {uploading ? (
-              <>
-                <svg className="animate-spin -ml-1 mr-3 h-5 w-5 text-white" fill="none" viewBox="0 0 24 24">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                </svg>
-                Uploading...
-              </>
-            ) : (
-              'Upload & Start OCR Processing'
-            )}
+          <button type="submit" className="btn btn-primary w-full sm:w-auto" disabled={uploading}>
+            {uploading ? 'Uploading...' : 'Upload and start reading'}
           </button>
         </form>
-      </div>
+      </section>
 
-      {/* Recent Uploads */}
-      <div className="bg-white shadow rounded-lg">
-        <div className="px-6 py-4 border-b border-gray-200">
-          <h2 className="text-lg font-medium text-gray-900">Recent Uploads</h2>
+      <section className="card p-0" aria-labelledby="books-heading">
+        <div className="flex items-center justify-between border-b border-gray-200 px-6 py-4">
+          <h2 id="books-heading" className="text-lg font-semibold text-gray-900">
+            Uploaded books
+          </h2>
+          {anyProcessing && <span className="text-xs text-gray-500">Updating every few seconds...</span>}
         </div>
-        <div className="divide-y divide-gray-200">
-          {loadingUploads ? (
-            <div className="px-6 py-8 text-center text-gray-500">Loading...</div>
-          ) : uploads.length === 0 ? (
-            <div className="px-6 py-8 text-center text-gray-500">No documents uploaded yet</div>
-          ) : (
-            uploads.map((upload) => (
-              <div key={upload.id} className="px-6 py-4 flex items-center justify-between">
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center space-x-3">
-                    <p className="text-sm font-medium text-gray-900 truncate">
-                      {upload.originalFilename}
-                    </p>
-                    <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${getStatusBadge(upload.status)}`}>
-                      {upload.status}
-                    </span>
+        {listError ? <ErrorAlert error={listError} onRetry={() => loadUploads()} className="m-4" /> : null}
+        {loading && uploads.length === 0 ? (
+          <LoadingState label="Loading uploaded books..." />
+        ) : !listError && uploads.length === 0 ? (
+          <EmptyState title="No books uploaded yet">Upload a scan above to get started.</EmptyState>
+        ) : (
+          <ul className="divide-y divide-gray-200">
+            {uploads.map((u) => (
+              <UploadRow
+                key={u.id}
+                upload={u}
+                busy={busyId === u.id}
+                isAdmin={isAdmin}
+                error={rowError?.id === u.id ? rowError.error : null}
+                onStart={() => startReading(u)}
+                onView={() => viewOriginal(u)}
+                onDelete={() => remove(u)}
+              />
+            ))}
+          </ul>
+        )}
+        <Pagination page={page} total={total} limit={PAGE_SIZE} onPageChange={setPage} />
+      </section>
+    </div>
+  );
+}
+
+function UploadRow({
+  upload: u,
+  busy,
+  isAdmin,
+  error,
+  onStart,
+  onView,
+  onDelete,
+}: {
+  upload: DocumentUploadItem;
+  busy: boolean;
+  isAdmin: boolean;
+  error: unknown;
+  onStart: () => void;
+  onView: () => void;
+  onDelete: () => void;
+}) {
+  const percent = u.pageCount ? Math.round((u.pagesProcessed / u.pageCount) * 100) : 0;
+  return (
+    <li className="px-6 py-4">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0 flex-1">
+          <p className="break-all font-medium text-gray-900">{u.originalFilename}</p>
+          <p className="mt-0.5 text-sm text-gray-600">
+            {registerLabel(u.registerType)}
+            {u.bookVolume && <> · {u.bookVolume}</>}
+            {u.bookYears && <> · {u.bookYears}</>}
+            {u.pageCount ? <> · {u.pageCount} {u.pageCount === 1 ? 'page' : 'pages'}</> : null}
+          </p>
+          <p className="mt-0.5 text-xs text-gray-500">
+            Uploaded {formatDateTime(u.createdAt)}
+            {u.uploaderName && <> by {u.uploaderName}</>}
+          </p>
+
+          <div className="mt-2 text-sm" aria-live="polite">
+            {u.status === 'pending' && <span className="badge badge-pending">Not read yet</span>}
+            {u.status === 'processing' &&
+              (u.pageCount ? (
+                <div>
+                  <span className="text-blue-800">
+                    Reading page {Math.min(u.pagesProcessed + 1, u.pageCount)} of {u.pageCount}...
+                  </span>
+                  <div className="mt-1 h-2 w-full max-w-xs rounded-full bg-gray-200" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100} aria-label="Reading progress">
+                    <div className="h-2 rounded-full bg-blue-600 transition-all" style={{ width: `${percent}%` }} />
                   </div>
-                  <div className="mt-1 flex items-center space-x-4 text-sm text-gray-500">
-                    <span>{getRegisterLabel(upload.registerType)}</span>
-                    {upload.bookVolume && <span>Vol. {upload.bookVolume}</span>}
-                    {upload.bookYears && <span>{upload.bookYears}</span>}
-                    {upload.pageCount && <span>{upload.pageCount} pages</span>}
-                  </div>
-                  {upload.status === 'completed' && (
-                    <div className="mt-1 text-sm">
-                      <span className="text-green-600">{upload.recordsExtracted} extracted</span>
-                      {upload.recordsFlagged > 0 && (
-                        <span className="text-yellow-600 ml-3">{upload.recordsFlagged} need review</span>
-                      )}
-                    </div>
-                  )}
                 </div>
-                <div className="ml-4 flex items-center space-x-2">
-                  {upload.status === 'pending' && (
-                    <button
-                      onClick={() => startProcessing(upload.id)}
-                      className="text-sm text-indigo-600 hover:text-indigo-900"
-                    >
-                      Start Processing
-                    </button>
-                  )}
-                  {upload.status === 'completed' && upload.recordsFlagged > 0 && (
-                    <Link
-                      to={`/documents/review?uploadId=${upload.id}`}
-                      className="text-sm text-indigo-600 hover:text-indigo-900"
-                    >
-                      Review Items
-                    </Link>
-                  )}
-                </div>
-              </div>
-            ))
+              ) : (
+                <span className="text-blue-800">Waiting to start reading...</span>
+              ))}
+            {u.status === 'completed' && (
+              <span className="text-gray-700">
+                <span className={u.itemsPending > 0 ? 'font-medium text-yellow-800' : ''}>
+                  {u.itemsPending} {u.itemsPending === 1 ? 'entry' : 'entries'} waiting for review
+                </span>
+                {' · '}
+                {u.recordsCreated} added to the register
+                {u.itemsSkipped > 0 && <> · {u.itemsSkipped} skipped</>}
+              </span>
+            )}
+            {u.status === 'failed' && (
+              <p className="text-red-700">
+                <span className="font-medium">Could not finish reading. </span>
+                {u.errorMessage}
+              </p>
+            )}
+          </div>
+          {error ? <ErrorAlert error={error} className="mt-2" /> : null}
+        </div>
+
+        <div className="flex flex-wrap gap-2 sm:justify-end">
+          {u.status === 'pending' && (
+            <button type="button" className="btn btn-primary text-sm" onClick={onStart} disabled={busy}>
+              Start reading
+            </button>
+          )}
+          {u.status === 'failed' && (
+            <button type="button" className="btn btn-primary text-sm" onClick={onStart} disabled={busy}>
+              Retry
+            </button>
+          )}
+          {(u.status === 'completed' || u.itemsPending > 0) && (
+            <Link to={`/documents/review?uploadId=${u.id}`} className="btn btn-secondary text-sm">
+              Review entries
+            </Link>
+          )}
+          <button type="button" className="btn btn-secondary text-sm" onClick={onView} disabled={busy}>
+            View scan
+          </button>
+          {isAdmin && u.status !== 'processing' && (
+            <button type="button" className="btn btn-danger text-sm" onClick={onDelete} disabled={busy}>
+              Delete
+            </button>
           )}
         </div>
       </div>
-    </div>
+    </li>
   );
 }

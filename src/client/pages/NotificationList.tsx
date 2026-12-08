@@ -180,7 +180,33 @@ export default function NotificationList() {
           </EmptyState>
         ) : (
           <>
-            <div className="overflow-x-auto">
+            {/* Phones: one card per notice */}
+            <ul className="divide-y divide-gray-200 md:hidden">
+              {notifications.map((n) => {
+                const dir = noticeDirection(n, parish?.id);
+                const name = noticePersonName(n);
+                const other = dir === 'outgoing' ? n.receivingParishName : n.sendingParishName;
+                return (
+                  <li key={n.id}>
+                    <Link to={`/notifications/${n.id}`} className="block space-y-1 p-4 hover:bg-gray-50 focus:bg-gray-50 focus:outline-none">
+                      <span className="flex items-start justify-between gap-2">
+                        <span className="font-medium text-church-navy">{name}</span>
+                        <span className={`${noticeBadgeClass(n.status)} whitespace-nowrap`}>{noticeStatusLabel(n.status, dir)}</span>
+                      </span>
+                      <span className="block text-sm text-gray-700">
+                        {sacramentLabel(n.sacramentType)} on {formatDate(n.eventDate)}
+                      </span>
+                      <span className="block text-sm text-gray-600">
+                        {dir === 'outgoing' ? 'To ' : 'From '}
+                        {other || 'unknown parish'} · {n.method === 'paper' ? 'by mail' : 'in the app'}
+                      </span>
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
+            {/* Tablets and computers: table */}
+            <div className="relative hidden overflow-x-auto md:block">
               <table className="min-w-full divide-y divide-gray-200">
                 <thead className="table-header">
                   <tr>
