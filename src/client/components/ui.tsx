@@ -77,7 +77,10 @@ export function Pagination({
   const from = (page - 1) * limit + 1;
   const to = Math.min(page * limit, total);
   return (
-    <nav className="flex items-center justify-between border-t border-gray-200 px-4 py-3" aria-label="Pagination">
+    <nav
+      className="flex flex-col gap-2 border-t border-gray-200 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+      aria-label="Pagination"
+    >
       <p className="text-sm text-gray-600">
         Showing {from} to {to} of {total}
       </p>
@@ -85,7 +88,7 @@ export function Pagination({
         <button type="button" className="btn btn-secondary" disabled={page <= 1} onClick={() => onPageChange(page - 1)}>
           Previous
         </button>
-        <span className="self-center text-sm text-gray-600">
+        <span className="hidden self-center text-sm text-gray-600 sm:inline">
           Page {page} of {totalPages}
         </span>
         <button type="button" className="btn btn-secondary" disabled={page >= totalPages} onClick={() => onPageChange(page + 1)}>

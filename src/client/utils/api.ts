@@ -25,7 +25,7 @@ export class ApiError extends Error {
 /** Human-readable message for any error thrown by the API client. */
 export function errorMessage(err: unknown, fallback = 'Something went wrong.'): string {
   if (err instanceof ApiError) return err.message;
-  if (err instanceof TypeError) return 'Could not reach the server. Check that it is running and try again.';
+  if (err instanceof TypeError) return 'Could not reach the server. Check that the app is still running on this computer.';
   if (err instanceof Error && err.message) return err.message;
   return fallback;
 }

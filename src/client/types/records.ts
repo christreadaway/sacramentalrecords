@@ -112,6 +112,8 @@ export interface RegisterRow extends Omit<RegisterEntry, 'details' | 'dateOfBirt
   deathDate?: string | null;
   burialDate?: string | null;
   burialPlace?: string | null;
+  /** Baptism register: notations as sentences (confirmation, marriage, nullity, death...) */
+  notations?: string[];
 }
 
 export type { BackupStatus } from './index';

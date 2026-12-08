@@ -117,12 +117,19 @@ export default function RegisterView() {
     ) : null;
 
   const remarks = (e: RegisterRow) => {
-    const notations = validType === 'baptism' ? e.subsequentSacraments || [] : [];
+    // The server's notations are full sentences; older servers only send subsequentSacraments
+    const sentences = validType === 'baptism' && Array.isArray(e.notations) ? e.notations : null;
+    const notations = validType === 'baptism' && !sentences ? e.subsequentSacraments || [] : [];
     const annulled = validType === 'marriage' && (e.annulmentDate || e.details?.annulmentDate);
-    if (!e.remarks && notations.length === 0 && !annulled) return null;
+    if (!e.remarks && notations.length === 0 && !(sentences && sentences.length) && !annulled) return null;
     return (
       <div className="min-w-[12rem] max-w-md space-y-1">
         {annulled && <p className="font-medium text-gray-900">Declared null {formatDate((e.annulmentDate || e.details?.annulmentDate) as string)}</p>}
+        {sentences?.map((text, i) => (
+          <p key={`n${i}`} className="text-gray-900">
+            {text}
+          </p>
+        ))}
         {notations.map((s, i) => (
           <p key={i} className="text-gray-700">
             {sacramentLabel(s.type)}: {formatDate(s.date)}

@@ -26,13 +26,14 @@ export default function PersonDetail() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
   const [message, setMessage] = useState<string | null>(() => (location.state as { message?: string } | null)?.message || null);
+  const [warnings, setWarnings] = useState<string[]>(() => (location.state as { warnings?: string[] } | null)?.warnings || []);
   const [actionError, setActionError] = useState<unknown>(null);
   const [deleting, setDeleting] = useState(false);
   const [certificateBusy, setCertificateBusy] = useState(false);
 
   // A message passed from the previous page (e.g. "Changes saved.") is shown once
   useEffect(() => {
-    if ((location.state as { message?: string } | null)?.message) {
+    if ((location.state as { message?: string; warnings?: string[] } | null)?.message) {
       navigate(location.pathname, { replace: true, state: null });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -145,6 +146,16 @@ export default function PersonDetail() {
           </div>
         </SuccessAlert>
       )}
+      {warnings.map((w, i) => (
+        <WarningAlert key={i}>
+          <div className="flex items-start justify-between gap-4">
+            <p>{w}</p>
+            <button type="button" onClick={() => setWarnings((list) => list.filter((_, j) => j !== i))} className="shrink-0 font-medium underline">
+              Dismiss
+            </button>
+          </div>
+        </WarningAlert>
+      ))}
       <ErrorAlert error={actionError} />
       {!!error && data && <ErrorAlert error={error} onRetry={() => load()} />}
 
@@ -286,7 +297,7 @@ export default function PersonDetail() {
                 Record one sacrament
               </Link>
               <Link to={`/sacraments/batch/${person.id}`} className="block rounded-md bg-gray-50 px-3 py-2 text-sm hover:bg-gray-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-church-navy">
-                Easter Vigil: record several sacraments at once
+                Easter Vigil, several sacraments at once
               </Link>
               {baptismEntry && (
                 <button

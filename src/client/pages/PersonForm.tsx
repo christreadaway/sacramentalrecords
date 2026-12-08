@@ -423,7 +423,7 @@ export default function PersonForm() {
 
                   <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                     {text('baptismDate', 'Date of baptism', { type: 'date' })}
-                    {text('baptismSponsors', 'Godparents', { hint: 'For example: Ana Example and Pedro Example' })}
+                    {text('baptismSponsors', 'Godparents', { hint: 'For example, Ana Example and Pedro Example' })}
                     {text('baptismMinister', 'Minister who baptized')}
                     <Field id="baptismMinisterType" label="The minister was a">
                       <select
@@ -444,7 +444,7 @@ export default function PersonForm() {
 
               {option === 'other' && (
                 <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2">
-                  {text('otherDenomination', 'Church or denomination', { hint: 'For example: Lutheran, Methodist, Presbyterian' })}
+                  {text('otherDenomination', 'Church or denomination', { hint: 'For example, Lutheran, Methodist, Presbyterian' })}
                   {text('otherDenominationChurch', 'Name of the church where baptized')}
                   {text('otherDenominationDate', 'Date of that baptism', { type: 'date' })}
                   {text('professionOfFaithDate', 'Date of profession of faith', {

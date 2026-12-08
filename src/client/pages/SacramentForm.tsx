@@ -200,6 +200,8 @@ export default function SacramentForm({ batch = false }: SacramentFormProps) {
   const [error, setError] = useState<unknown>(null);
   const errorRef = useRef<HTMLDivElement>(null);
   const [saved, setSaved] = useState<{ entries: SavedEntrySummary[]; warnings: string[]; notificationIds: string[] } | null>(null);
+  // Birth and parent details the Baptismal Register needs (canon 877), filled in here when missing
+  const [birthFix, setBirthFix] = useState({ dateOfBirth: '', placeOfBirth: '', fatherName: '', motherMaidenName: '' });
 
   const loadPerson = useCallback(async (id: string) => {
     const response: PersonDetailResponse = await api.getPerson(id);
@@ -254,6 +256,21 @@ export default function SacramentForm({ batch = false }: SacramentFormProps) {
     }));
   }, [mode, sacramentType, person, ourParishId]);
 
+  // Once-only sacraments the person already has: they cannot be recorded again
+  const recorded = new Map<string, EntryRecord>();
+  for (const e of personEvents) if (e.sacramentType !== 'marriage' && !recorded.has(e.sacramentType)) recorded.set(e.sacramentType, e);
+  const recordedKey = Array.from(recorded.keys()).sort().join(',');
+
+  useEffect(() => {
+    if (mode !== 'batch' || !recordedKey) return;
+    const done = recordedKey.split(',');
+    setBatchTypes((prev) => {
+      const next = { ...prev };
+      for (const t of BATCH_TYPES) if (done.includes(t)) next[t] = false;
+      return next;
+    });
+  }, [mode, recordedKey]);
+
   const selectPerson = async (result: QuickSearchResult) => {
     setPersonLoading(true);
     setError(null);
@@ -266,10 +283,27 @@ export default function SacramentForm({ batch = false }: SacramentFormProps) {
     }
   };
 
+  const personName = person ? fullName(person) : editing?.personName || '';
+
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) => setForm((prev) => ({ ...prev, [key]: value }));
 
   // ------------------------------------------------------------------ validation and saving
   const chosenBatch = BATCH_TYPES.filter((t) => batchTypes[t]);
+  const typesInForm: EntryType[] = mode === 'batch' ? chosenBatch : [sacramentType];
+  const alreadyRecorded = mode === 'edit' ? [] : typesInForm.filter((t) => recorded.has(t)).map((t) => recorded.get(t)!);
+
+  /** Which birth details are missing for a new, automatically numbered baptism entry. */
+  const birthNeeds = (() => {
+    const none = { any: false, dateOfBirth: false, placeOfBirth: false, parents: false };
+    if (!person || mode === 'edit' || !typesInForm.includes('baptism')) return none;
+    if (mode === 'single' && form.entryNumber.trim()) return none; // copied from an old book: exempt
+    const needs = {
+      dateOfBirth: !person.dateOfBirth,
+      placeOfBirth: !person.placeOfBirth,
+      parents: !person.fatherName && !person.motherMaidenName,
+    };
+    return { ...needs, any: needs.dateOfBirth || needs.placeOfBirth || needs.parents };
+  })();
 
   const validate = (): string | null => {
     if (!person && mode !== 'edit') return 'Choose the person first.';
@@ -277,6 +311,19 @@ export default function SacramentForm({ batch = false }: SacramentFormProps) {
     if (form.date > todayIso()) return 'The date cannot be in the future.';
     if (!form.church.trim()) return 'Enter the church.';
     if (!form.minister.trim()) return 'Enter the name of the minister.';
+    if (alreadyRecorded.length > 0) {
+      const e = alreadyRecorded[0];
+      return `${personName} already has a ${sacramentLabel(e.sacramentType)} entry (${e.entryNumber}). It is received once; correct that entry instead.`;
+    }
+    if (birthNeeds.any) {
+      const missing: string[] = [];
+      if (birthNeeds.dateOfBirth && !birthFix.dateOfBirth) missing.push('date of birth');
+      if (birthNeeds.placeOfBirth && !birthFix.placeOfBirth.trim()) missing.push('place of birth');
+      if (birthNeeds.parents && !birthFix.fatherName.trim() && !birthFix.motherMaidenName.trim()) missing.push("at least one parent's name");
+      const list = missing.length > 1 ? `${missing.slice(0, -1).join(', ')} and ${missing[missing.length - 1]}` : missing[0];
+      if (missing.length > 0) return `The Baptismal Register needs the ${list}. Fill ${missing.length === 1 ? 'it' : 'them'} in under "For the Baptismal Register".`;
+      if (birthFix.dateOfBirth && birthFix.dateOfBirth > form.date) return 'The date of birth is after the date of baptism.';
+    }
     if (mode === 'batch') {
       if (chosenBatch.length === 0) return 'Tick at least one sacrament to record.';
       if (batchTypes.baptism && batchTypes.profession_of_faith)
@@ -289,6 +336,21 @@ export default function SacramentForm({ batch = false }: SacramentFormProps) {
       if (form.burialDate && form.burialDate < form.date) return 'The burial date is before the date of death.';
     }
     return null;
+  };
+
+  /** Save the missing birth details to the person's record before the baptism entry is made. */
+  const saveBirthDetails = async () => {
+    if (!person || !birthNeeds.any) return;
+    const payload: Record<string, string> = {};
+    if (birthNeeds.dateOfBirth && birthFix.dateOfBirth) payload.dateOfBirth = birthFix.dateOfBirth;
+    if (birthNeeds.placeOfBirth && birthFix.placeOfBirth.trim()) payload.placeOfBirth = birthFix.placeOfBirth.trim();
+    if (birthNeeds.parents) {
+      if (birthFix.fatherName.trim()) payload.fatherName = birthFix.fatherName.trim();
+      if (birthFix.motherMaidenName.trim()) payload.motherMaidenName = birthFix.motherMaidenName.trim();
+    }
+    if (Object.keys(payload).length === 0) return;
+    const updated: PersonRecord = await api.updatePerson(person.id, payload);
+    if (updated && updated.id) setPerson(updated);
   };
 
   const common = () => ({
@@ -305,6 +367,7 @@ export default function SacramentForm({ batch = false }: SacramentFormProps) {
     const numberText = form.entryNumber.trim() ? ` as entry ${form.entryNumber.trim()}` : '';
     if (!window.confirm(`Record this ${noun}${numberText}? It will receive a permanent register entry number.`)) return;
     setSaving(true);
+    await saveBirthDetails();
     const result: CreateEntryResponse = await api.createSacrament({
       personId: person.id,
       sacramentType,
@@ -326,6 +389,7 @@ export default function SacramentForm({ batch = false }: SacramentFormProps) {
     if (!window.confirm(`Record ${chosenBatch.length === 1 ? 'this sacrament' : `these ${chosenBatch.length} sacraments`} (${names}) for ${fullName(person)}? Each will receive a permanent register entry number.`))
       return;
     setSaving(true);
+    await saveBirthDetails();
     const events = chosenBatch.map((type) => ({ ...common(), sacramentType: type, details: newDetails(type, form) }));
     const result: BatchCreateResponse = await api.createBatchSacraments(person.id, events);
     setSaved({
@@ -350,10 +414,16 @@ export default function SacramentForm({ batch = false }: SacramentFormProps) {
       return;
     }
     setSaving(true);
-    const updated: EntryRecord = await api.updateSacrament(editing.id, payload);
+    const updated: CreateEntryResponse = await api.updateSacrament(editing.id, payload);
+    const notices = updated?.notificationIds?.length || 0;
     navigate(`/persons/${editing.personId}`, {
       state: {
-        message: `Entry ${updated?.entryNumber || editing.entryNumber} was corrected. The earlier version is kept in the record's history.`,
+        message:
+          `Entry ${updated?.entryNumber || editing.entryNumber} was corrected. The earlier version is kept in the record's history.` +
+          (notices > 0
+            ? ` ${notices === 1 ? 'A notice was' : `${notices} notices were`} created for the parish of baptism; send ${notices === 1 ? 'it' : 'them'} from Notifications.`
+            : ''),
+        warnings: updated?.warnings || [],
       },
     });
   };
@@ -398,7 +468,7 @@ export default function SacramentForm({ batch = false }: SacramentFormProps) {
     mode === 'edit'
       ? `Correct a ${sacramentLabel(sacramentType)} entry`
       : mode === 'batch'
-        ? 'Easter Vigil: record several sacraments'
+        ? 'Easter Vigil, several sacraments at once'
         : 'Record a sacrament';
 
   if (loading) return <LoadingState label="Loading..." />;
@@ -414,8 +484,6 @@ export default function SacramentForm({ batch = false }: SacramentFormProps) {
       </div>
     );
   }
-
-  const personName = person ? fullName(person) : editing?.personName || '';
 
   if (saved && person) {
     return (
@@ -436,10 +504,7 @@ export default function SacramentForm({ batch = false }: SacramentFormProps) {
 
   const today = todayIso();
   const status = person ? baptismStatus(person, ourParishId) : null;
-  const typesInForm: EntryType[] = mode === 'batch' ? chosenBatch : [sacramentType];
   const shows = (t: EntryType) => typesInForm.includes(t);
-  // Sacraments received once: warn when the person already has an entry of that kind
-  const existing = mode === 'edit' ? [] : personEvents.filter((e) => e.sacramentType !== 'marriage' && typesInForm.includes(e.sacramentType));
   const isDeath = mode !== 'batch' && sacramentType === 'death';
 
   return (
@@ -520,24 +585,35 @@ export default function SacramentForm({ batch = false }: SacramentFormProps) {
                 Which sacrament?
               </h2>
               <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
-                {ENTRY_TYPES.map((type) => (
-                  <label
-                    key={type}
-                    className={`flex cursor-pointer items-start gap-2 rounded-lg border-2 p-3 focus-within:ring-2 focus-within:ring-church-navy ${
-                      sacramentType === type ? 'border-church-navy bg-blue-50' : 'border-gray-200 hover:border-gray-400'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="sacramentType"
-                      value={type}
-                      checked={sacramentType === type}
-                      onChange={() => setSacramentType(type)}
-                      className="mt-1"
-                    />
-                    <span className="font-medium">{type === 'profession_of_faith' ? 'Profession of Faith' : sacramentLabel(type)}</span>
-                  </label>
-                ))}
+                {ENTRY_TYPES.map((type) => {
+                  const done = recorded.get(type);
+                  return (
+                    <label
+                      key={type}
+                      className={`flex items-start gap-2 rounded-lg border-2 p-3 focus-within:ring-2 focus-within:ring-church-navy ${
+                        sacramentType === type
+                          ? 'border-church-navy bg-blue-50'
+                          : done
+                            ? 'cursor-not-allowed border-gray-200 bg-gray-50 text-gray-500'
+                            : 'cursor-pointer border-gray-200 hover:border-gray-400'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="sacramentType"
+                        value={type}
+                        checked={sacramentType === type}
+                        disabled={!!done && sacramentType !== type}
+                        onChange={() => setSacramentType(type)}
+                        className="mt-1"
+                      />
+                      <span>
+                        <span className="block font-medium">{type === 'profession_of_faith' ? 'Profession of Faith' : sacramentLabel(type)}</span>
+                        {done && <span className="block text-xs">Already recorded ({done.entryNumber})</span>}
+                      </span>
+                    </label>
+                  );
+                })}
               </div>
               {sacramentType === 'profession_of_faith' && (
                 <p className="mt-3 text-sm text-gray-700">
@@ -555,27 +631,40 @@ export default function SacramentForm({ batch = false }: SacramentFormProps) {
                 Which sacraments did they receive?
               </h2>
               <div className="space-y-2">
-                {BATCH_TYPES.map((type) => (
-                  <label key={type} className="flex items-start gap-3 rounded-md border border-gray-200 p-3 hover:bg-gray-50">
-                    <input
-                      type="checkbox"
-                      checked={batchTypes[type]}
-                      onChange={(e) => setBatchTypes((prev) => ({ ...prev, [type]: e.target.checked }))}
-                      className="mt-1"
-                    />
-                    <span>
-                      <span className="font-medium">{BATCH_LABELS[type].label}</span>
-                      {BATCH_LABELS[type].hint && <span className="block text-sm text-gray-600">{BATCH_LABELS[type].hint}</span>}
-                    </span>
-                  </label>
-                ))}
+                {BATCH_TYPES.map((type) => {
+                  const done = recorded.get(type);
+                  return (
+                    <label
+                      key={type}
+                      className={`flex items-start gap-3 rounded-md border border-gray-200 p-3 ${done ? 'bg-gray-50 text-gray-500' : 'hover:bg-gray-50'}`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={batchTypes[type]}
+                        disabled={!!done && !batchTypes[type]}
+                        onChange={(e) => setBatchTypes((prev) => ({ ...prev, [type]: e.target.checked }))}
+                        className="mt-1"
+                      />
+                      <span>
+                        <span className="font-medium">{BATCH_LABELS[type].label}</span>
+                        {done ? (
+                          <span className="block text-sm">
+                            Already recorded ({done.entryNumber}, {formatDate(done.date)})
+                          </span>
+                        ) : (
+                          BATCH_LABELS[type].hint && <span className="block text-sm text-gray-600">{BATCH_LABELS[type].hint}</span>
+                        )}
+                      </span>
+                    </label>
+                  );
+                })}
               </div>
             </fieldset>
           )}
 
           {/* Helpful warnings about this person */}
           {person &&
-            existing.map((ex) => (
+            alreadyRecorded.map((ex) => (
               <WarningAlert key={ex.id}>
                 {personName} already has a {sacramentLabel(ex.sacramentType)} entry ({ex.entryNumber}, {formatDateLong(ex.date)}). To fix a
                 mistake in it,{' '}
@@ -587,7 +676,7 @@ export default function SacramentForm({ batch = false }: SacramentFormProps) {
             ))}
           {person && person.otherDenomination && shows('baptism') && mode !== 'edit' && (
             <WarningAlert>
-              {personName} was baptized in another Christian church ({person.otherDenomination}). A valid baptism is not repeated: record a
+              {personName} was baptized in another Christian church ({person.otherDenomination}). A valid baptism is not repeated, so record a
               Profession of Faith instead.
             </WarningAlert>
           )}
@@ -633,7 +722,7 @@ export default function SacramentForm({ batch = false }: SacramentFormProps) {
               <Field id="churchCity" label="City">
                 <input id="churchCity" type="text" value={form.churchCity} onChange={(e) => set('churchCity', e.target.value)} className="input" />
               </Field>
-              <Field id="minister" label={isDeath ? 'Priest or deacon who celebrated the funeral' : 'Minister'} required hint="For example: Fr. John Doe">
+              <Field id="minister" label={isDeath ? 'Priest or deacon who celebrated the funeral' : 'Minister'} required hint="For example, Fr. John Doe">
                 <input id="minister" type="text" value={form.minister} onChange={(e) => set('minister', e.target.value)} required className="input" />
               </Field>
               <Field
@@ -667,7 +756,7 @@ export default function SacramentForm({ batch = false }: SacramentFormProps) {
                     hint={
                       mode === 'edit'
                         ? 'Change it only to match the paper register book. Each number can be used once in this parish.'
-                        : "Only when copying an entry from an old paper register book: type the number written in the book. Leave it blank and the next number is given automatically."
+                        : "Only when copying an entry from an old paper register book. Type the number written in the book. Leave it blank and the next number is given automatically."
                     }
                   >
                     <input
@@ -684,6 +773,68 @@ export default function SacramentForm({ batch = false }: SacramentFormProps) {
             </div>
           </fieldset>
 
+          {/* Canon 877: the baptismal register gives birth date and place and the parents' names */}
+          {birthNeeds.any && person && (
+            <fieldset className="card border-2 border-yellow-200">
+              <legend className="sr-only">For the Baptismal Register</legend>
+              <h2 className="mb-1 text-lg font-semibold text-gray-900" aria-hidden="true">
+                For the Baptismal Register
+              </h2>
+              <p className="mb-4 text-sm text-gray-700">
+                Church law asks the baptismal entry to give the date and place of birth and the parents' names. These are missing from{' '}
+                {personName}'s record. Fill them in here and they are saved to the record too.
+                {mode === 'single' && ' (If you are copying an old entry from a paper book, type its book entry number above instead.)'}
+              </p>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {birthNeeds.dateOfBirth && (
+                  <Field id="fixDateOfBirth" label="Date of birth" required>
+                    <input
+                      id="fixDateOfBirth"
+                      type="date"
+                      max={form.date || today}
+                      value={birthFix.dateOfBirth}
+                      onChange={(e) => setBirthFix((prev) => ({ ...prev, dateOfBirth: e.target.value }))}
+                      className="input"
+                    />
+                  </Field>
+                )}
+                {birthNeeds.placeOfBirth && (
+                  <Field id="fixPlaceOfBirth" label="Place of birth" required hint="City and state">
+                    <input
+                      id="fixPlaceOfBirth"
+                      type="text"
+                      value={birthFix.placeOfBirth}
+                      onChange={(e) => setBirthFix((prev) => ({ ...prev, placeOfBirth: e.target.value }))}
+                      className="input"
+                    />
+                  </Field>
+                )}
+                {birthNeeds.parents && (
+                  <>
+                    <Field id="fixFatherName" label="Father's full name" hint="At least one parent's name is needed.">
+                      <input
+                        id="fixFatherName"
+                        type="text"
+                        value={birthFix.fatherName}
+                        onChange={(e) => setBirthFix((prev) => ({ ...prev, fatherName: e.target.value }))}
+                        className="input"
+                      />
+                    </Field>
+                    <Field id="fixMotherMaidenName" label="Mother's full maiden name">
+                      <input
+                        id="fixMotherMaidenName"
+                        type="text"
+                        value={birthFix.motherMaidenName}
+                        onChange={(e) => setBirthFix((prev) => ({ ...prev, motherMaidenName: e.target.value }))}
+                        className="input"
+                      />
+                    </Field>
+                  </>
+                )}
+              </div>
+            </fieldset>
+          )}
+
           {/* Details for each type */}
           {shows('baptism') && (
             <fieldset className="card">
@@ -691,7 +842,7 @@ export default function SacramentForm({ batch = false }: SacramentFormProps) {
               <h2 className="mb-4 text-lg font-semibold text-gray-900" aria-hidden="true">
                 Baptism details
               </h2>
-              <Field id="sponsors" label="Godparents" hint="For example: Ana Example and Pedro Example">
+              <Field id="sponsors" label="Godparents" hint="For example, Ana Example and Pedro Example">
                 <input id="sponsors" type="text" value={form.sponsors} onChange={(e) => set('sponsors', e.target.value)} className="input" />
               </Field>
             </fieldset>
@@ -800,7 +951,7 @@ export default function SacramentForm({ batch = false }: SacramentFormProps) {
                     />
                   </Field>
                 )}
-                <Field id="witnesses" label="Witnesses" hint="Usually two. For example: Ana Example and Pedro Example">
+                <Field id="witnesses" label="Witnesses" hint="Usually two. For example, Ana Example and Pedro Example">
                   <input id="witnesses" type="text" value={form.witnesses} onChange={(e) => set('witnesses', e.target.value)} className="input" />
                 </Field>
                 <label className="flex items-center gap-2">

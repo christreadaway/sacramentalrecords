@@ -186,7 +186,7 @@ export default function EntryCard({ entry, personId, relation = 'own', onChanged
 
       {entry.remarks && (
         <div className="mt-3 rounded-md bg-gray-50 p-2 text-sm text-gray-700">
-          <span className="font-medium">Remarks and notes:</span>
+          <span className="font-medium">Remarks and notes</span>
           <p className="whitespace-pre-wrap">{entry.remarks}</p>
         </div>
       )}

@@ -67,7 +67,7 @@ export default function EntrySavedPanel({
         <ul className="mt-2 space-y-1">
           {entries.map((e) => (
             <li key={e.id}>
-              {sacramentLabel(e.sacramentType)} for {personName}: entry <span className="font-semibold">{e.entryNumber}</span> in the{' '}
+              {sacramentLabel(e.sacramentType)} for {personName} is entry <span className="font-semibold">{e.entryNumber}</span> in the{' '}
               {registerFor(e.sacramentType)}.
             </li>
           ))}
