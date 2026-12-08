@@ -1,6 +1,7 @@
-import { Routes, Route, Navigate } from 'react-router-dom';
+import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from './contexts/AuthContext';
 import Layout from './components/Layout';
+import { LoadingState } from './components/ui';
 import Dashboard from './pages/Dashboard';
 import PersonList from './pages/PersonList';
 import PersonDetail from './pages/PersonDetail';
@@ -16,52 +17,73 @@ import Register from './pages/Register';
 import RecordRequests from './pages/RecordRequests';
 import DocumentUpload from './pages/DocumentUpload';
 import ReviewQueue from './pages/ReviewQueue';
+import Help from './pages/Help';
+import NotFound from './pages/NotFound';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated, loading } = useAuth();
-
-  if (loading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-100">
-        <div className="text-gray-500">Loading...</div>
-      </div>
-    );
-  }
+  const { isAuthenticated } = useAuth();
+  const location = useLocation();
 
   if (!isAuthenticated) {
-    return <Navigate to="/login" replace />;
+    return <Navigate to="/login" replace state={{ from: location.pathname + location.search }} />;
   }
 
   return <>{children}</>;
 }
 
+/** Shown at startup when the saved session could not be checked because the server did not answer. */
+function ConnectionProblem() {
+  const { connectionError, retryConnection, logout } = useAuth();
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-gray-100 px-4">
+      <div className="card max-w-md text-center" role="alert">
+        <h1 className="text-xl font-semibold text-gray-900">Cannot reach the server</h1>
+        <p className="mt-3 text-gray-700">{connectionError}</p>
+        <p className="mt-2 text-sm text-gray-500">You are still signed in. Nothing has been lost.</p>
+        <div className="mt-6 flex flex-col gap-2 sm:flex-row sm:justify-center">
+          <button type="button" className="btn btn-primary" onClick={retryConnection}>
+            Try again
+          </button>
+          <button type="button" className="btn btn-secondary" onClick={logout}>
+            Sign out
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function App() {
-  const { isAuthenticated, loading } = useAuth();
+  const { isAuthenticated, loading, connectionError } = useAuth();
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-100">
-        <div className="text-gray-500">Loading...</div>
+      <div className="min-h-screen bg-gray-100">
+        <LoadingState label="Opening Sacramental Records..." />
       </div>
     );
+  }
+
+  if (connectionError) {
+    return <ConnectionProblem />;
   }
 
   return (
     <Routes>
       {/* Public routes */}
-      <Route path="/login" element={
-        isAuthenticated ? <Navigate to="/" replace /> : <Login />
-      } />
-      <Route path="/register" element={
-        isAuthenticated ? <Navigate to="/" replace /> : <Register />
-      } />
+      <Route path="/login" element={isAuthenticated ? <Navigate to="/" replace /> : <Login />} />
+      {/* Register handles the signed-in case itself (someone may open an invitation link on a shared computer) */}
+      <Route path="/register" element={<Register />} />
 
       {/* Protected routes */}
-      <Route path="/" element={
-        <ProtectedRoute>
-          <Layout />
-        </ProtectedRoute>
-      }>
+      <Route
+        path="/"
+        element={
+          <ProtectedRoute>
+            <Layout />
+          </ProtectedRoute>
+        }
+      >
         <Route index element={<Dashboard />} />
 
         {/* Person routes */}
@@ -77,6 +99,7 @@ function App() {
         <Route path="sacraments/new" element={<SacramentForm />} />
         <Route path="sacraments/new/:personId" element={<SacramentForm />} />
         <Route path="sacraments/batch/:personId" element={<SacramentForm batch />} />
+        <Route path="sacraments/:eventId/edit" element={<SacramentForm />} />
 
         {/* Notification routes */}
         <Route path="notifications" element={<NotificationList />} />
@@ -92,11 +115,15 @@ function App() {
         <Route path="documents" element={<DocumentUpload />} />
         <Route path="documents/review" element={<ReviewQueue />} />
 
-        {/* Parish setup route */}
-        <Route path="setup" element={<ParishSetup />} />
+        {/* Parish settings (the old /setup address still works) */}
+        <Route path="settings" element={<ParishSetup />} />
+        <Route path="setup" element={<Navigate to="/settings" replace />} />
 
-        {/* Fallback */}
-        <Route path="*" element={<Navigate to="/" replace />} />
+        {/* Help and problem reports */}
+        <Route path="help" element={<Help />} />
+
+        {/* Unknown addresses */}
+        <Route path="*" element={<NotFound />} />
       </Route>
     </Routes>
   );

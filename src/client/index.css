@@ -6,11 +6,22 @@
   html {
     font-family: 'Inter', system-ui, -apple-system, sans-serif;
   }
+
+  /* Keyboard users always see where they are */
+  a:focus-visible,
+  button:focus-visible,
+  summary:focus-visible {
+    @apply outline-none ring-2 ring-church-gold ring-offset-2;
+  }
 }
 
 @layer components {
   .btn {
     @apply px-4 py-2 rounded-md font-medium transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-offset-2;
+  }
+
+  .btn:disabled {
+    @apply cursor-not-allowed opacity-50;
   }
 
   .btn-primary {
