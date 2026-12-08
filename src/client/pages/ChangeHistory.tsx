@@ -7,6 +7,7 @@ import api from '../utils/api';
 import { useAuth } from '../contexts/AuthContext';
 import { formatDateTime } from '../utils/dates';
 import { EmptyState, ErrorAlert, LoadingState, Pagination, sacramentLabel } from '../components/ui';
+import type { PersonDetailResponse } from '../types/records';
 
 interface AuditEntry {
   id: string;
@@ -112,6 +113,7 @@ export default function ChangeHistory() {
 
   const [data, setData] = useState<{ data: AuditEntry[]; total: number } | null>(null);
   const [error, setError] = useState<unknown>(null);
+  const [personName, setPersonName] = useState<string | null>(null);
 
   const allowed = user?.role === 'admin' || user?.role === 'pastor';
 
@@ -126,6 +128,22 @@ export default function ChangeHistory() {
   }, [allowed, page, action, personId]);
 
   useEffect(load, [load]);
+
+  // The person's name for the heading, even before anything about them is in the history
+  useEffect(() => {
+    setPersonName(null);
+    if (!allowed || !personId) return;
+    let cancelled = false;
+    api
+      .getPerson(personId)
+      .then((d: PersonDetailResponse) => {
+        if (!cancelled) setPersonName([d.person.firstName, d.person.lastName].filter(Boolean).join(' '));
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [allowed, personId]);
 
   const update = (next: Record<string, string | null>) => {
     const p = new URLSearchParams(params);
@@ -144,8 +162,6 @@ export default function ChangeHistory() {
       </div>
     );
   }
-
-  const personName = personId ? data?.data.find((e) => e.personId === personId)?.personName : null;
 
   return (
     <div className="space-y-6">
@@ -193,7 +209,14 @@ export default function ChangeHistory() {
       ) : !data ? (
         <LoadingState label="Loading the change history..." />
       ) : data.data.length === 0 ? (
-        <EmptyState title="Nothing to show yet.">Changes appear here as soon as anyone adds or corrects a record.</EmptyState>
+        personId ? (
+          <EmptyState title="Nothing recorded for this person yet.">
+            Additions, corrections, and printouts for this person will appear here. Records entered before the change history
+            began have no history to show.
+          </EmptyState>
+        ) : (
+          <EmptyState title="Nothing to show yet.">Changes appear here as soon as anyone adds or corrects a record.</EmptyState>
+        )
       ) : (
         <div className="card p-0">
           <ul className="divide-y divide-gray-200">
