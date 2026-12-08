@@ -1,349 +1,220 @@
+// Demo data for trying the app. Every name, parish, and address here is fictional.
+//
+//   npm run db:seed            fills an EMPTY database
+//   npm run db:seed -- --reset backs up the current database, then replaces everything with demo data
+//
+// The seed refuses to touch a database that already holds records unless --reset is given,
+// so it can never wipe a parish's real registers by accident.
 import { v4 as uuidv4 } from 'uuid';
 import bcrypt from 'bcryptjs';
+import path from 'path';
+import fs from 'fs';
 import db from './index.js';
+import { BACKUP_DIR } from '../config.js';
+import { createBaptismalNotification } from '../lib/notifications.js';
 
-// Seed the database with sample data for demo purposes
+export const DEMO_PASSWORD = 'sacraments123';
 
-console.log('Seeding database...');
+const reset = process.argv.includes('--reset');
+const existing = (db.prepare('SELECT COUNT(*) AS n FROM persons').get() as { n: number }).n +
+  (db.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n;
+
+if (existing > 0 && !reset) {
+  console.error(
+    '\nThis database already has records in it, so the demo data was NOT added.\n' +
+      'To replace everything with demo data (a backup is made first), run:\n\n' +
+      '  npm run db:seed -- --reset\n'
+  );
+  process.exit(1);
+}
+
+if (existing > 0 && reset) {
+  fs.mkdirSync(BACKUP_DIR, { recursive: true });
+  const target = path.join(BACKUP_DIR, `before-seed-reset-${new Date().toISOString().replace(/[:.]/g, '-')}.db`);
+  db.prepare('VACUUM INTO ?').run(target);
+  console.log(`Backed up the current database to ${target}`);
+  db.pragma('foreign_keys = OFF');
+  db.transaction(() => {
+    for (const table of [
+      'ocr_review_queue', 'document_uploads', 'record_requests', 'invitations', 'parish_domains',
+      'notifications', 'sacramental_events', 'audit_logs', 'register_sequences', 'users', 'persons', 'parishes',
+    ]) {
+      db.exec(`DELETE FROM ${table}`);
+    }
+  })();
+  db.pragma('foreign_keys = ON');
+}
 
 const now = new Date().toISOString();
 
-// Create our parish
-const ourParishId = uuidv4();
-db.prepare(`
-  INSERT OR REPLACE INTO parishes (id, name, diocese, address, city, state, zip_code, phone, email, domain, is_on_platform, created_at, updated_at)
-  VALUES (?, 'St. Michael the Archangel Catholic Church', 'Diocese of Austin', '1500 University Ave', 'Austin', 'TX', '78701', '(512) 555-0100', 'office@stmichael-austin.org', 'stmichael-austin.org', 1, ?, ?)
-`).run(ourParishId, now, now);
-
-// Create some other parishes (for cross-parish notifications)
-const parish2Id = uuidv4();
-const parish3Id = uuidv4();
-
-db.prepare(`
-  INSERT INTO parishes (id, name, diocese, address, city, state, zip_code, phone, is_on_platform, created_at, updated_at)
-  VALUES (?, 'St. Mary Cathedral', 'Diocese of Austin', '203 E 10th St', 'Austin', 'TX', '78701', '(512) 555-0200', 0, ?, ?)
-`).run(parish2Id, now, now);
-
-db.prepare(`
-  INSERT INTO parishes (id, name, diocese, address, city, state, zip_code, phone, is_on_platform, created_at, updated_at)
-  VALUES (?, 'Holy Cross Catholic Church', 'Diocese of Dallas', '4950 Bonnie View Rd', 'Dallas', 'TX', '75241', '(214) 555-0300', 0, ?, ?)
-`).run(parish3Id, now, now);
-
-// Create sample persons
-const persons = [
-  {
-    id: uuidv4(),
-    firstName: 'Maria',
-    middleName: 'Elena',
-    lastName: 'Garcia',
-    dateOfBirth: '2015-03-15',
-    placeOfBirth: 'Austin, TX',
-    fatherName: 'Carlos Garcia',
-    motherMaidenName: 'Rosa Martinez',
-    baptismDate: '2015-06-21',
-    baptismChurch: 'St. Michael the Archangel Catholic Church',
-    baptismChurchCity: 'Austin',
-    baptismParishId: ourParishId,
-    baptismMinister: 'Fr. John Smith',
-    baptismMinisterType: 'priest',
-    baptismSponsors: 'Miguel and Ana Hernandez',
-    isBaptizedHere: true,
-    currentAddress: '456 Oak St, Austin, TX 78702',
-  },
-  {
-    id: uuidv4(),
-    firstName: 'James',
-    middleName: 'Robert',
-    lastName: 'Johnson',
-    dateOfBirth: '2010-08-22',
-    placeOfBirth: 'Dallas, TX',
-    fatherName: 'Robert Johnson',
-    motherMaidenName: 'Mary Williams',
-    baptismDate: '2010-12-05',
-    baptismChurch: 'Holy Cross Catholic Church',
-    baptismChurchCity: 'Dallas',
-    baptismMinister: 'Fr. Michael Brown',
-    baptismMinisterType: 'priest',
-    baptismSponsors: 'Thomas and Sarah Davis',
-    isBaptizedHere: false,
-    currentAddress: '789 Elm Ave, Austin, TX 78703',
-  },
-  {
-    id: uuidv4(),
-    firstName: 'Isabella',
-    middleName: 'Rose',
-    lastName: 'Martinez',
-    confirmationName: 'Theresa',
-    dateOfBirth: '2008-11-10',
-    placeOfBirth: 'Austin, TX',
-    fatherName: 'Juan Martinez',
-    motherMaidenName: 'Carmen Lopez',
-    baptismDate: '2009-02-14',
-    baptismChurch: 'St. Michael the Archangel Catholic Church',
-    baptismChurchCity: 'Austin',
-    baptismParishId: ourParishId,
-    baptismMinister: 'Fr. John Smith',
-    baptismMinisterType: 'priest',
-    baptismSponsors: 'Pedro and Maria Sanchez',
-    isBaptizedHere: true,
-    currentAddress: '123 Main St, Austin, TX 78701',
-  },
-  {
-    id: uuidv4(),
-    firstName: 'Michael',
-    middleName: 'Anthony',
-    lastName: 'Thompson',
-    dateOfBirth: '1985-05-20',
-    placeOfBirth: 'Houston, TX',
-    fatherName: 'William Thompson',
-    motherMaidenName: 'Patricia Clark',
-    otherDenomination: 'Presbyterian',
-    otherDenominationChurch: 'First Presbyterian Church',
-    otherDenominationDate: '1985-08-15',
-    professionOfFaithDate: '2024-03-30',
-    isBaptizedHere: false,
-    currentAddress: '555 Pine Rd, Austin, TX 78704',
-  },
-];
-
-for (const person of persons) {
-  db.prepare(`
-    INSERT INTO persons (
-      id, first_name, middle_name, last_name, confirmation_name,
-      date_of_birth, place_of_birth, father_name, mother_maiden_name,
-      current_address, baptism_date, baptism_church, baptism_church_city,
-      baptism_parish_id, baptism_minister, baptism_minister_type, baptism_sponsors,
-      other_denomination, other_denomination_church, other_denomination_date,
-      profession_of_faith_date, is_baptized_here, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    person.id,
-    person.firstName,
-    person.middleName || null,
-    person.lastName,
-    person.confirmationName || null,
-    person.dateOfBirth,
-    person.placeOfBirth,
-    person.fatherName,
-    person.motherMaidenName,
-    person.currentAddress || null,
-    person.baptismDate || null,
-    person.baptismChurch || null,
-    person.baptismChurchCity || null,
-    person.baptismParishId || null,
-    person.baptismMinister || null,
-    person.baptismMinisterType || null,
-    person.baptismSponsors || null,
-    person.otherDenomination || null,
-    person.otherDenominationChurch || null,
-    person.otherDenominationDate || null,
-    person.professionOfFaithDate || null,
-    person.isBaptizedHere ? 1 : 0,
-    now,
-    now
-  );
+function insertParish(p: {
+  name: string; diocese: string; address: string; city: string; state: string; zip: string;
+  phone?: string; email?: string; domain?: string; onPlatform: boolean;
+}): string {
+  const id = uuidv4();
+  db.prepare(
+    `INSERT INTO parishes (id, name, diocese, address, city, state, zip_code, phone, email, domain, is_on_platform, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(id, p.name, p.diocese, p.address, p.city, p.state, p.zip, p.phone ?? null, p.email ?? null, p.domain ?? null, p.onPlatform ? 1 : 0, now, now);
+  if (p.domain) {
+    db.prepare(`INSERT INTO parish_domains (id, parish_id, domain, created_at) VALUES (?, ?, ?, ?)`).run(uuidv4(), id, p.domain, now);
+  }
+  return id;
 }
 
-// Create sacramental events
-const events = [
-  // Maria Garcia - Baptism
-  {
-    id: uuidv4(),
-    personId: persons[0].id,
-    sacramentType: 'baptism',
-    date: '2015-06-21',
-    church: 'St. Michael the Archangel Catholic Church',
-    churchCity: 'Austin',
-    parishId: ourParishId,
-    minister: 'Fr. John Smith',
-    ministerType: 'priest',
-    entryNumber: '2015-BAP-042',
-    details: JSON.stringify({ sponsors: 'Miguel and Ana Hernandez' }),
-  },
-  // Maria Garcia - First Communion
-  {
-    id: uuidv4(),
-    personId: persons[0].id,
-    sacramentType: 'first_communion',
-    date: '2023-05-07',
-    church: 'St. Michael the Archangel Catholic Church',
-    churchCity: 'Austin',
-    parishId: ourParishId,
-    minister: 'Fr. John Smith',
-    ministerType: 'priest',
-    entryNumber: '2023-FC-018',
-    details: JSON.stringify({ age: 8, residence: '456 Oak St, Austin, TX' }),
-  },
-  // James Johnson - First Communion (baptized elsewhere - needs notification)
-  {
-    id: uuidv4(),
-    personId: persons[1].id,
-    sacramentType: 'first_communion',
-    date: '2018-05-06',
-    church: 'St. Michael the Archangel Catholic Church',
-    churchCity: 'Austin',
-    parishId: ourParishId,
-    minister: 'Fr. John Smith',
-    ministerType: 'priest',
-    entryNumber: '2018-FC-023',
-    details: JSON.stringify({ age: 7, residence: '789 Elm Ave, Austin, TX' }),
-  },
-  // Isabella Martinez - Baptism
-  {
-    id: uuidv4(),
-    personId: persons[2].id,
-    sacramentType: 'baptism',
-    date: '2009-02-14',
-    church: 'St. Michael the Archangel Catholic Church',
-    churchCity: 'Austin',
-    parishId: ourParishId,
-    minister: 'Fr. John Smith',
-    ministerType: 'priest',
-    entryNumber: '2009-BAP-007',
-    details: JSON.stringify({ sponsors: 'Pedro and Maria Sanchez' }),
-  },
-  // Isabella Martinez - First Communion
-  {
-    id: uuidv4(),
-    personId: persons[2].id,
-    sacramentType: 'first_communion',
-    date: '2016-05-01',
-    church: 'St. Michael the Archangel Catholic Church',
-    churchCity: 'Austin',
-    parishId: ourParishId,
-    minister: 'Fr. John Smith',
-    ministerType: 'priest',
-    entryNumber: '2016-FC-031',
-    details: JSON.stringify({ age: 7 }),
-  },
-  // Isabella Martinez - Confirmation
-  {
-    id: uuidv4(),
-    personId: persons[2].id,
-    sacramentType: 'confirmation',
-    date: '2024-04-20',
-    church: 'St. Michael the Archangel Catholic Church',
-    churchCity: 'Austin',
-    parishId: ourParishId,
-    minister: 'Bishop Joe Vasquez',
-    ministerType: 'bishop',
-    entryNumber: '2024-CON-015',
-    details: JSON.stringify({ confirmationName: 'Theresa', sponsor: 'Maria Sanchez', bishopName: 'Bishop Joe Vasquez' }),
-  },
-  // Michael Thompson - Profession of Faith (RCIA convert)
-  {
-    id: uuidv4(),
-    personId: persons[3].id,
-    sacramentType: 'profession_of_faith',
-    date: '2024-03-30',
-    church: 'St. Michael the Archangel Catholic Church',
-    churchCity: 'Austin',
-    parishId: ourParishId,
-    minister: 'Fr. John Smith',
-    ministerType: 'priest',
-    entryNumber: '2024-BAP-003',
-    details: JSON.stringify({}),
-  },
-  // Michael Thompson - First Communion (Easter Vigil)
-  {
-    id: uuidv4(),
-    personId: persons[3].id,
-    sacramentType: 'first_communion',
-    date: '2024-03-30',
-    church: 'St. Michael the Archangel Catholic Church',
-    churchCity: 'Austin',
-    parishId: ourParishId,
-    minister: 'Fr. John Smith',
-    ministerType: 'priest',
-    entryNumber: '2024-FC-002',
-    details: JSON.stringify({ age: 38 }),
-  },
-  // Michael Thompson - Confirmation (Easter Vigil)
-  {
-    id: uuidv4(),
-    personId: persons[3].id,
-    sacramentType: 'confirmation',
-    date: '2024-03-30',
-    church: 'St. Michael the Archangel Catholic Church',
-    churchCity: 'Austin',
-    parishId: ourParishId,
-    minister: 'Bishop Joe Vasquez',
-    ministerType: 'bishop',
-    entryNumber: '2024-CON-003',
-    details: JSON.stringify({ confirmationName: 'Augustine', sponsor: 'David Miller', bishopName: 'Bishop Joe Vasquez' }),
-  },
-];
-
-for (const event of events) {
-  db.prepare(`
-    INSERT INTO sacramental_events (
-      id, person_id, sacrament_type, date, church, church_city,
-      parish_id, minister, minister_type, entry_number, details,
-      created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    event.id,
-    event.personId,
-    event.sacramentType,
-    event.date,
-    event.church,
-    event.churchCity || null,
-    event.parishId || null,
-    event.minister,
-    event.ministerType,
-    event.entryNumber,
-    event.details,
-    now,
-    now
-  );
+function insertUser(email: string, first: string, last: string, role: string, parishId: string, hash: string) {
+  db.prepare(
+    `INSERT INTO users (id, email, password_hash, first_name, last_name, role, parish_id, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(uuidv4(), email, hash, first, last, role, parishId, now, now);
 }
 
-// Create a sample notification (for James Johnson who was baptized at Holy Cross)
-const notificationId = uuidv4();
-db.prepare(`
-  INSERT INTO notifications (
-    id, sending_parish_id, receiving_parish_name,
-    person_id, sacramental_event_id, sacrament_type, event_date,
-    event_details, status, method, created_at, updated_at
-  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'paper', ?, ?)
-`).run(
-  notificationId,
-  ourParishId,
-  'Holy Cross Catholic Church, Dallas',
-  persons[1].id,
-  events[2].id,
-  'first_communion',
-  '2018-05-06',
-  JSON.stringify({
-    personName: 'James Robert Johnson',
-    sacramentType: 'first_communion',
-    date: '2018-05-06',
-    church: 'St. Michael the Archangel Catholic Church',
-    minister: 'Fr. John Smith',
-    entryNumber: '2018-FC-023',
-  }),
-  now,
-  now
-);
+interface PersonSeed {
+  parishId: string;
+  firstName: string; middleName?: string; lastName: string; confirmationName?: string;
+  dateOfBirth: string; placeOfBirth: string; fatherName: string; motherMaidenName: string;
+  currentAddress?: string;
+  baptismDate?: string; baptismChurch?: string; baptismChurchCity?: string; baptismParishId?: string;
+  baptismMinister?: string; baptismMinisterType?: string; baptismSponsors?: string; baptismEntryNumber?: string;
+  otherDenomination?: string; otherDenominationChurch?: string; otherDenominationDate?: string; professionOfFaithDate?: string;
+  isBaptizedHere?: boolean;
+}
 
-// Create parish domain record
-db.prepare(`
-  INSERT INTO parish_domains (id, parish_id, domain, created_at)
-  VALUES (?, ?, 'stmichael-austin.org', ?)
-`).run(uuidv4(), ourParishId, now);
+function insertPerson(p: PersonSeed): string {
+  const id = uuidv4();
+  db.prepare(
+    `INSERT INTO persons (
+      id, parish_id, first_name, middle_name, last_name, confirmation_name,
+      date_of_birth, place_of_birth, father_name, mother_maiden_name, current_address,
+      baptism_date, baptism_church, baptism_church_city, baptism_parish_id, baptism_minister,
+      baptism_minister_type, baptism_sponsors, baptism_entry_number,
+      other_denomination, other_denomination_church, other_denomination_date, profession_of_faith_date,
+      is_baptized_here, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id, p.parishId, p.firstName, p.middleName ?? null, p.lastName, p.confirmationName ?? null,
+    p.dateOfBirth, p.placeOfBirth, p.fatherName, p.motherMaidenName, p.currentAddress ?? null,
+    p.baptismDate ?? null, p.baptismChurch ?? null, p.baptismChurchCity ?? null, p.baptismParishId ?? null,
+    p.baptismMinister ?? null, p.baptismMinisterType ?? null, p.baptismSponsors ?? null, p.baptismEntryNumber ?? null,
+    p.otherDenomination ?? null, p.otherDenominationChurch ?? null, p.otherDenominationDate ?? null, p.professionOfFaithDate ?? null,
+    p.isBaptizedHere ? 1 : 0, now, now
+  );
+  return id;
+}
 
-// Create a demo user (password: "demo1234")
-const demoUserId = uuidv4();
-const demoPasswordHash = bcrypt.hashSync('demo1234', 12);
-db.prepare(`
-  INSERT INTO users (id, email, password_hash, first_name, last_name, role, parish_id, created_at, updated_at)
-  VALUES (?, 'secretary@stmichael-austin.org', ?, 'Jane', 'Doe', 'secretary', ?, ?, ?)
-`).run(demoUserId, demoPasswordHash, ourParishId, now, now);
+function insertEvent(e: {
+  parishId: string; personId: string; type: string; date: string; church: string; churchCity: string;
+  minister: string; ministerType: string; entryNumber: string; details?: Record<string, unknown>;
+}): string {
+  const id = uuidv4();
+  db.prepare(
+    `INSERT INTO sacramental_events (
+      id, person_id, sacrament_type, date, church, church_city, parish_id, minister, minister_type,
+      entry_number, details, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(id, e.personId, e.type, e.date, e.church, e.churchCity, e.parishId, e.minister, e.ministerType, e.entryNumber, JSON.stringify(e.details || {}), now, now);
+  return id;
+}
 
-console.log('Database seeded successfully!');
-console.log(`Created:`);
-console.log(`  - 3 parishes`);
-console.log(`  - ${persons.length} persons`);
-console.log(`  - ${events.length} sacramental events`);
-console.log(`  - 1 pending notification`);
-console.log(`  - 1 demo user (secretary@stmichael-austin.org / demo1234)`);
+console.log('Seeding demo data (all names and places are fictional)...');
+
+const hash = bcrypt.hashSync(DEMO_PASSWORD, 10);
+
+db.transaction(() => {
+  // ------------------------------------------------------------------ parishes
+  const A = 'St. Example Catholic Church';
+  const parishA = insertParish({
+    name: A, diocese: 'Diocese of Example', address: '100 Example Street', city: 'Springfield', state: 'TX', zip: '75001',
+    phone: '(555) 555-0100', email: 'office@parish-a.example.org', domain: 'parish-a.example.org', onPlatform: true,
+  });
+  const B = 'Holy Sample Parish';
+  const parishB = insertParish({
+    name: B, diocese: 'Diocese of Example', address: '200 Sample Avenue', city: 'Riverton', state: 'TX', zip: '75002',
+    phone: '(555) 555-0200', email: 'office@parish-b.example.org', domain: 'parish-b.example.org', onPlatform: true,
+  });
+  const parishC = insertParish({
+    name: 'Our Lady of Placeholder', diocese: 'Diocese of Sample', address: '300 Placeholder Road', city: 'Lakeside', state: 'TX', zip: '75003',
+    phone: '(555) 555-0300', onPlatform: false,
+  });
+
+  // ------------------------------------------------------------------ staff
+  insertUser('admin@parish-a.example.org', 'Demo', 'Administrator', 'admin', parishA, hash);
+  insertUser('secretary@parish-a.example.org', 'Demo', 'Secretary', 'secretary', parishA, hash);
+  insertUser('admin@parish-b.example.org', 'Sample', 'Administrator', 'admin', parishB, hash);
+
+  // ------------------------------------------------------------------ Parish A people
+  const maria = insertPerson({
+    parishId: parishA, firstName: 'Maria', middleName: 'Elena', lastName: 'Sample',
+    dateOfBirth: '2015-03-15', placeOfBirth: 'Springfield, TX', fatherName: 'Carlos Sample', motherMaidenName: 'Rosa Placeholder',
+    currentAddress: '12 Demo Lane, Springfield, TX', baptismDate: '2015-06-21', baptismChurch: A, baptismChurchCity: 'Springfield',
+    baptismParishId: parishA, baptismMinister: 'Fr. John Doe', baptismMinisterType: 'priest', baptismSponsors: 'Miguel and Ana Example',
+    baptismEntryNumber: '2015-BAP-042', isBaptizedHere: true,
+  });
+  insertEvent({ parishId: parishA, personId: maria, type: 'baptism', date: '2015-06-21', church: A, churchCity: 'Springfield', minister: 'Fr. John Doe', ministerType: 'priest', entryNumber: '2015-BAP-042', details: { sponsors: 'Miguel and Ana Example' } });
+  insertEvent({ parishId: parishA, personId: maria, type: 'first_communion', date: '2023-05-07', church: A, churchCity: 'Springfield', minister: 'Fr. John Doe', ministerType: 'priest', entryNumber: '2023-FC-018', details: { residence: '12 Demo Lane, Springfield, TX' } });
+
+  const isabella = insertPerson({
+    parishId: parishA, firstName: 'Isabella', middleName: 'Rose', lastName: 'Demo', confirmationName: 'Theresa',
+    dateOfBirth: '2008-11-10', placeOfBirth: 'Springfield, TX', fatherName: 'Juan Demo', motherMaidenName: 'Carmen Specimen',
+    currentAddress: '34 Sample Court, Springfield, TX', baptismDate: '2009-02-14', baptismChurch: A, baptismChurchCity: 'Springfield',
+    baptismParishId: parishA, baptismMinister: 'Fr. John Doe', baptismMinisterType: 'priest', baptismSponsors: 'Pedro and Lucia Example',
+    baptismEntryNumber: '2009-BAP-007', isBaptizedHere: true,
+  });
+  insertEvent({ parishId: parishA, personId: isabella, type: 'baptism', date: '2009-02-14', church: A, churchCity: 'Springfield', minister: 'Fr. John Doe', ministerType: 'priest', entryNumber: '2009-BAP-007', details: { sponsors: 'Pedro and Lucia Example' } });
+  insertEvent({ parishId: parishA, personId: isabella, type: 'first_communion', date: '2016-05-01', church: A, churchCity: 'Springfield', minister: 'Fr. John Doe', ministerType: 'priest', entryNumber: '2016-FC-031' });
+  insertEvent({ parishId: parishA, personId: isabella, type: 'confirmation', date: '2024-04-20', church: A, churchCity: 'Springfield', minister: 'Most Rev. Richard Roe', ministerType: 'bishop', entryNumber: '2024-CON-015', details: { confirmationName: 'Theresa', sponsor: 'Lucia Example' } });
+
+  // Baptized at Holy Sample Parish (on the platform): confirmation here sends a digital notice
+  const jamesPersonA = {
+    parishId: parishA, firstName: 'James', middleName: 'Robert', lastName: 'Example',
+    dateOfBirth: '2010-08-22', placeOfBirth: 'Riverton, TX', fatherName: 'Robert Example', motherMaidenName: 'Mary Specimen',
+    currentAddress: '56 Placeholder Way, Springfield, TX', baptismDate: '2010-12-05', baptismChurch: B, baptismChurchCity: 'Riverton',
+    baptismParishId: parishB, baptismMinister: 'Fr. Michael Sample', baptismMinisterType: 'priest', baptismSponsors: 'Thomas and Sarah Demo',
+    isBaptizedHere: false,
+  };
+  const james = insertPerson(jamesPersonA);
+  insertEvent({ parishId: parishA, personId: james, type: 'first_communion', date: '2018-05-06', church: A, churchCity: 'Springfield', minister: 'Fr. John Doe', ministerType: 'priest', entryNumber: '2018-FC-023' });
+  const jamesConf = insertEvent({ parishId: parishA, personId: james, type: 'confirmation', date: '2025-04-26', church: A, churchCity: 'Springfield', minister: 'Most Rev. Richard Roe', ministerType: 'bishop', entryNumber: '2025-CON-004', details: { confirmationName: 'Michael', sponsor: 'Thomas Demo' } });
+  const jamesRow = db.prepare('SELECT * FROM persons WHERE id = ?').get(james);
+  createBaptismalNotification({ sendingParishId: parishA, person: jamesRow, eventId: jamesConf, type: 'confirmation', eventDate: '2025-04-26', church: A, minister: 'Most Rev. Richard Roe', entryNumber: '2025-CON-004' });
+
+  // Baptized at a parish that is not on the platform: confirmation here needs a paper letter
+  const sofia = insertPerson({
+    parishId: parishA, firstName: 'Sofia', lastName: 'Placeholder',
+    dateOfBirth: '2009-01-30', placeOfBirth: 'Lakeside, TX', fatherName: 'Daniel Placeholder', motherMaidenName: 'Elena Sample',
+    baptismDate: '2009-04-12', baptismChurch: 'Our Lady of Placeholder', baptismChurchCity: 'Lakeside', baptismParishId: parishC,
+    isBaptizedHere: false,
+  });
+  const sofiaConf = insertEvent({ parishId: parishA, personId: sofia, type: 'confirmation', date: '2025-04-26', church: A, churchCity: 'Springfield', minister: 'Most Rev. Richard Roe', ministerType: 'bishop', entryNumber: '2025-CON-005', details: { confirmationName: 'Clare', sponsor: 'Ana Example' } });
+  const sofiaRow = db.prepare('SELECT * FROM persons WHERE id = ?').get(sofia);
+  createBaptismalNotification({ sendingParishId: parishA, person: sofiaRow, eventId: sofiaConf, type: 'confirmation', eventDate: '2025-04-26', church: A, minister: 'Most Rev. Richard Roe', entryNumber: '2025-CON-005' });
+
+  // Received into full communion at the Easter Vigil (baptized in another Christian community)
+  const michael = insertPerson({
+    parishId: parishA, firstName: 'Michael', middleName: 'Anthony', lastName: 'Specimen', confirmationName: 'Augustine',
+    dateOfBirth: '1985-05-20', placeOfBirth: 'Lakeside, TX', fatherName: 'William Specimen', motherMaidenName: 'Patricia Demo',
+    currentAddress: '78 Example Road, Springfield, TX', otherDenomination: 'Presbyterian', otherDenominationChurch: 'First Sample Church',
+    otherDenominationDate: '1985-08-15', professionOfFaithDate: '2024-03-30', isBaptizedHere: false,
+  });
+  insertEvent({ parishId: parishA, personId: michael, type: 'profession_of_faith', date: '2024-03-30', church: A, churchCity: 'Springfield', minister: 'Fr. John Doe', ministerType: 'priest', entryNumber: '2024-BAP-003' });
+  insertEvent({ parishId: parishA, personId: michael, type: 'first_communion', date: '2024-03-30', church: A, churchCity: 'Springfield', minister: 'Fr. John Doe', ministerType: 'priest', entryNumber: '2024-FC-002' });
+  insertEvent({ parishId: parishA, personId: michael, type: 'confirmation', date: '2024-03-30', church: A, churchCity: 'Springfield', minister: 'Fr. John Doe', ministerType: 'priest', entryNumber: '2024-CON-003', details: { confirmationName: 'Augustine', sponsor: 'Robert Example', confirmedByPriestWithFaculty: true } });
+
+  // ------------------------------------------------------------------ Parish B people
+  // James's baptismal record lives at Holy Sample Parish, where the notation will be written
+  const jamesB = insertPerson({ ...jamesPersonA, parishId: parishB, currentAddress: undefined, isBaptizedHere: true, baptismEntryNumber: '2010-BAP-118' });
+  insertEvent({ parishId: parishB, personId: jamesB, type: 'baptism', date: '2010-12-05', church: B, churchCity: 'Riverton', minister: 'Fr. Michael Sample', ministerType: 'priest', entryNumber: '2010-BAP-118', details: { sponsors: 'Thomas and Sarah Demo' } });
+})();
+
+console.log(`
+Demo data added.
+
+  Parishes:  St. Example Catholic Church (on the platform)
+             Holy Sample Parish          (on the platform, for cross-parish testing)
+             Our Lady of Placeholder     (directory only, receives paper letters)
+
+  Sign in at http://localhost:5173 with any of these (password: ${DEMO_PASSWORD})
+    admin@parish-a.example.org      administrator, St. Example
+    secretary@parish-a.example.org  secretary, St. Example
+    admin@parish-b.example.org      administrator, Holy Sample
+`);

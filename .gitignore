@@ -4,9 +4,16 @@ node_modules/
 # Build output
 dist/
 
-# Data
+# Data (sacramental records: never commit)
 data/
+uploads/
+backups/
 *.db
+*.db-wal
+*.db-shm
+
+# Logs
+logs/
 
 # IDE
 .idea/
@@ -26,3 +33,10 @@ npm-debug.log*
 .env
 .env.local
 .env.*.local
+
+# TypeScript incremental build info
+*.tsbuildinfo
+
+# Test artifacts
+test-results/
+playwright-report/

@@ -1,298 +1,279 @@
-// API utility functions
+// API client. Every request carries the sign-in token, every failure becomes an ApiError
+// with the server's message and request id, and a 401 signs the user out cleanly.
+import { clientLog } from './logger';
 
 const API_BASE = '/api';
 
 let authToken: string | null = null;
+let onUnauthorized: ((message: string) => void) | null = null;
 
-function getHeaders(includeJson = false): HeadersInit {
-  const headers: HeadersInit = {};
-  if (authToken) {
-    headers['Authorization'] = `Bearer ${authToken}`;
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+  requestId?: string;
+  details?: unknown;
+  constructor(message: string, status: number, code?: string, requestId?: string, details?: unknown) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+    this.requestId = requestId;
+    this.details = details;
   }
-  if (includeJson) {
-    headers['Content-Type'] = 'application/json';
-  }
-  return headers;
 }
 
-async function handleResponse<T>(response: Response): Promise<T> {
-  if (!response.ok) {
-    const error = await response.json().catch(() => ({ error: 'Request failed' }));
-    throw new Error(error.error || 'Request failed');
+/** Human-readable message for any error thrown by the API client. */
+export function errorMessage(err: unknown, fallback = 'Something went wrong.'): string {
+  if (err instanceof ApiError) return err.message;
+  if (err instanceof TypeError) return 'Could not reach the server. Check that it is running and try again.';
+  if (err instanceof Error && err.message) return err.message;
+  return fallback;
+}
+
+function authHeaders(): Record<string, string> {
+  return authToken ? { Authorization: `Bearer ${authToken}` } : {};
+}
+
+async function toApiError(response: Response, path: string): Promise<ApiError> {
+  let body: any = null;
+  try {
+    body = await response.json();
+  } catch {
+    // not JSON (proxy error page, server down)
   }
-  return response.json();
+  const requestId = body?.requestId || response.headers.get('X-Request-Id') || undefined;
+  const message =
+    body?.error ||
+    (response.status === 502 || response.status === 504
+      ? 'The server is not responding. Check that it is running.'
+      : `Request failed (${response.status})`);
+  const err = new ApiError(message, response.status, body?.code, requestId, body?.details);
+  clientLog[response.status >= 500 ? 'error' : 'warn']('API request failed', {
+    status: response.status,
+    requestId,
+    context: { method: path.split(' ')[0], endpoint: path.split(' ')[1]?.replace(/\?.*$/, '') },
+  });
+  if (response.status === 401 && authToken && onUnauthorized) onUnauthorized(message);
+  return err;
+}
+
+export async function request<T = any>(method: string, path: string, body?: unknown): Promise<T> {
+  const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
+  const headers: Record<string, string> = { ...authHeaders() };
+  if (body !== undefined && !isForm) headers['Content-Type'] = 'application/json';
+  const response = await fetch(`${API_BASE}${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : isForm ? (body as FormData) : JSON.stringify(body),
+  });
+  if (!response.ok) throw await toApiError(response, `${method} ${path}`);
+  if (response.status === 204) return undefined as T;
+  return response.json() as Promise<T>;
+}
+
+function qs(params: Record<string, unknown>): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null && value !== '') search.set(key, String(value));
+  }
+  const s = search.toString();
+  return s ? `?${s}` : '';
+}
+
+async function fetchBlob(path: string): Promise<{ blob: Blob; filename: string | null }> {
+  const response = await fetch(`${API_BASE}${path}`, { headers: authHeaders() });
+  if (!response.ok) throw await toApiError(response, `GET ${path}`);
+  const disposition = response.headers.get('Content-Disposition') || '';
+  const match = /filename="?([^";]+)"?/i.exec(disposition);
+  return { blob: await response.blob(), filename: match ? match[1] : null };
+}
+
+/** Download a file (CSV template, backup) with the sign-in token attached. */
+export async function downloadFile(path: string, fallbackName: string): Promise<void> {
+  const { blob, filename } = await fetchBlob(path);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename || fallbackName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+/**
+ * Open a PDF in a new tab with the sign-in token attached. Call directly from a click
+ * handler: the tab is opened before the request so pop-up blockers allow it.
+ * Falls back to a download if the tab could not be opened.
+ */
+export async function openPdf(path: string, fallbackName: string): Promise<void> {
+  const tab = window.open('', '_blank');
+  if (tab) {
+    tab.document.title = 'Preparing document...';
+    tab.document.body.innerText = 'Preparing document...';
+  }
+  try {
+    const { blob, filename } = await fetchBlob(path);
+    const url = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
+    if (tab) {
+      tab.location.href = url;
+    } else {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename || fallbackName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+    setTimeout(() => URL.revokeObjectURL(url), 5 * 60_000);
+  } catch (err) {
+    tab?.close();
+    throw err;
+  }
+}
+
+/** Object URL for a protected file (e.g. a scanned page image). Revoke it when done. */
+export async function fetchObjectUrl(path: string): Promise<string> {
+  const { blob } = await fetchBlob(path);
+  return URL.createObjectURL(blob);
 }
 
 export const api = {
-  // Auth token management
+  // ---------------------------------------------------------------- session
   setAuthToken: (token: string | null) => {
     authToken = token;
   },
-
-  // Auth
-  login: (email: string, password: string) =>
-    fetch(`${API_BASE}/auth/login`, {
-      method: 'POST',
-      headers: getHeaders(true),
-      body: JSON.stringify({ email, password }),
-    }).then(handleResponse),
-
-  register: (data: any) =>
-    fetch(`${API_BASE}/auth/register`, {
-      method: 'POST',
-      headers: getHeaders(true),
-      body: JSON.stringify(data),
-    }).then(handleResponse),
-
-  getMe: () =>
-    fetch(`${API_BASE}/auth/me`, { headers: getHeaders() }).then(handleResponse),
-
-  checkDomain: (domain: string) =>
-    fetch(`${API_BASE}/auth/check-domain/${domain}`, { headers: getHeaders() }).then(handleResponse),
-
-  getInvitation: (token: string) =>
-    fetch(`${API_BASE}/auth/invitation/${token}`, { headers: getHeaders() }).then(handleResponse),
-
-  // Dashboard
-  getDashboardStats: () =>
-    fetch(`${API_BASE}/dashboard/stats`, { headers: getHeaders() }).then(handleResponse),
-
-  quickSearch: (query: string) =>
-    fetch(`${API_BASE}/dashboard/quick-search?q=${encodeURIComponent(query)}`, { headers: getHeaders() }).then(handleResponse),
-
-  getRegisterYears: (type: string) =>
-    fetch(`${API_BASE}/dashboard/register-years/${type}`, { headers: getHeaders() }).then(handleResponse),
-
-  // Persons
-  getPersons: (params: { search?: string; page?: number; limit?: number } = {}) => {
-    const searchParams = new URLSearchParams();
-    if (params.search) searchParams.set('search', params.search);
-    if (params.page) searchParams.set('page', String(params.page));
-    if (params.limit) searchParams.set('limit', String(params.limit));
-    return fetch(`${API_BASE}/persons?${searchParams}`, { headers: getHeaders() }).then(handleResponse);
+  /** Called by AuthContext: runs when any request comes back 401 while signed in. */
+  setUnauthorizedHandler: (handler: ((message: string) => void) | null) => {
+    onUnauthorized = handler;
   },
 
-  getPerson: (id: string) =>
-    fetch(`${API_BASE}/persons/${id}`, { headers: getHeaders() }).then(handleResponse),
+  // ---------------------------------------------------------------- auth
+  login: (email: string, password: string) => request('POST', '/auth/login', { email, password }),
+  register: (data: any) => request('POST', '/auth/register', data),
+  getMe: () => request('GET', '/auth/me'),
+  checkDomain: (domain: string) => request('GET', `/auth/check-domain/${encodeURIComponent(domain)}`),
+  getInvitation: (token: string) => request('GET', `/auth/invitation/${encodeURIComponent(token)}`),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    request('POST', '/auth/change-password', { currentPassword, newPassword }),
 
-  createPerson: (data: any) =>
-    fetch(`${API_BASE}/persons`, {
-      method: 'POST',
-      headers: getHeaders(true),
-      body: JSON.stringify(data),
-    }).then(handleResponse),
+  // ---------------------------------------------------------------- staff (parish administrators)
+  getStaff: () => request('GET', '/staff'),
+  inviteStaff: (email: string, role: string) => request('POST', '/staff/invitations', { email, role }),
+  getStaffInvitations: () => request('GET', '/staff/invitations'),
+  revokeStaffInvitation: (id: string) => request('POST', `/staff/invitations/${id}/revoke`),
+  setStaffRole: (id: string, role: string) => request('PUT', `/staff/${id}/role`, { role }),
+  deactivateStaff: (id: string) => request('POST', `/staff/${id}/deactivate`),
+  reactivateStaff: (id: string) => request('POST', `/staff/${id}/reactivate`),
 
-  updatePerson: (id: string, data: any) =>
-    fetch(`${API_BASE}/persons/${id}`, {
-      method: 'PUT',
-      headers: getHeaders(true),
-      body: JSON.stringify(data),
-    }).then(handleResponse),
+  // ---------------------------------------------------------------- admin: backup, audit, logs
+  getBackupStatus: () => request('GET', '/admin/backup/status'),
+  downloadBackup: () => downloadFile('/admin/backup', 'sacramental-records-backup.db'),
+  getAuditTrail: (params: { entityType?: string; entityId?: string; page?: number; limit?: number } = {}) =>
+    request('GET', `/admin/audit${qs(params)}`),
+  getServerInfo: () => request('GET', '/logs/info'),
+  getRecentServerLogs: (limit = 100) => request('GET', `/logs/recent${qs({ limit })}`),
 
-  // Sacramental Events
-  getSacraments: (params: { type?: string; startDate?: string; endDate?: string; page?: number; limit?: number } = {}) => {
-    const searchParams = new URLSearchParams();
-    if (params.type) searchParams.set('type', params.type);
-    if (params.startDate) searchParams.set('startDate', params.startDate);
-    if (params.endDate) searchParams.set('endDate', params.endDate);
-    if (params.page) searchParams.set('page', String(params.page));
-    if (params.limit) searchParams.set('limit', String(params.limit));
-    return fetch(`${API_BASE}/sacraments?${searchParams}`, { headers: getHeaders() }).then(handleResponse);
-  },
+  // ---------------------------------------------------------------- dashboard
+  getDashboardStats: () => request('GET', '/dashboard/stats'),
+  quickSearch: (query: string) => request('GET', `/dashboard/quick-search${qs({ q: query })}`),
+  getRegisterYears: (type: string) => request('GET', `/dashboard/register-years/${type}`),
 
-  getRegister: (type: string, year?: number) => {
-    const searchParams = new URLSearchParams();
-    if (year) searchParams.set('year', String(year));
-    return fetch(`${API_BASE}/sacraments/register/${type}?${searchParams}`, { headers: getHeaders() }).then(handleResponse);
-  },
+  // ---------------------------------------------------------------- persons
+  getPersons: (params: { search?: string; page?: number; limit?: number } = {}) => request('GET', `/persons${qs(params)}`),
+  getPerson: (id: string) => request('GET', `/persons/${id}`),
+  findPossibleDuplicates: (params: { firstName: string; lastName: string; dateOfBirth?: string; excludeId?: string }) =>
+    request('GET', `/persons/duplicates${qs(params)}`),
+  createPerson: (data: any) => request('POST', '/persons', data),
+  updatePerson: (id: string, data: any) => request('PUT', `/persons/${id}`, data),
+  deletePerson: (id: string) => request('DELETE', `/persons/${id}`),
 
-  createSacrament: (data: any) =>
-    fetch(`${API_BASE}/sacraments`, {
-      method: 'POST',
-      headers: getHeaders(true),
-      body: JSON.stringify(data),
-    }).then(handleResponse),
-
-  createBatchSacraments: (personId: string, events: any[]) =>
-    fetch(`${API_BASE}/sacraments/batch`, {
-      method: 'POST',
-      headers: getHeaders(true),
-      body: JSON.stringify({ personId, events }),
-    }).then(handleResponse),
-
-  annotateSacrament: (id: string, annotation: string) =>
-    fetch(`${API_BASE}/sacraments/${id}/annotate`, {
-      method: 'POST',
-      headers: getHeaders(true),
-      body: JSON.stringify({ annotation }),
-    }).then(handleResponse),
-
+  // ---------------------------------------------------------------- sacramental records
+  getSacraments: (params: { type?: string; startDate?: string; endDate?: string; page?: number; limit?: number } = {}) =>
+    request('GET', `/sacraments${qs(params)}`),
+  getSacrament: (id: string) => request('GET', `/sacraments/${id}`),
+  getRegister: (type: string, year?: number) => request('GET', `/sacraments/register/${type}${qs({ year })}`),
+  createSacrament: (data: any) => request('POST', '/sacraments', data),
+  updateSacrament: (id: string, data: any) => request('PUT', `/sacraments/${id}`, data),
+  createBatchSacraments: (personId: string, events: any[]) => request('POST', '/sacraments/batch', { personId, events }),
+  annotateSacrament: (id: string, annotation: string) => request('POST', `/sacraments/${id}/annotate`, { annotation }),
   recordAnnulment: (id: string, annulmentDate: string, tribunalReference: string) =>
-    fetch(`${API_BASE}/sacraments/${id}/annulment`, {
-      method: 'POST',
-      headers: getHeaders(true),
-      body: JSON.stringify({ annulmentDate, tribunalReference }),
-    }).then(handleResponse),
+    request('POST', `/sacraments/${id}/annulment`, { annulmentDate, tribunalReference }),
 
-  // Notifications
-  getNotifications: (params: { status?: string; direction?: string; page?: number; limit?: number } = {}) => {
-    const searchParams = new URLSearchParams();
-    if (params.status) searchParams.set('status', params.status);
-    if (params.direction) searchParams.set('direction', params.direction);
-    if (params.page) searchParams.set('page', String(params.page));
-    if (params.limit) searchParams.set('limit', String(params.limit));
-    return fetch(`${API_BASE}/notifications?${searchParams}`, { headers: getHeaders() }).then(handleResponse);
-  },
+  // ---------------------------------------------------------------- notifications
+  getNotifications: (params: { status?: string; direction?: string; page?: number; limit?: number } = {}) =>
+    request('GET', `/notifications${qs(params)}`),
+  getNotification: (id: string) => request('GET', `/notifications/${id}`),
+  getPendingNotificationCount: () => request('GET', '/notifications/pending-count'),
+  markNotificationSent: (id: string) => request('POST', `/notifications/${id}/send`),
+  markNotificationReceived: (id: string) => request('POST', `/notifications/${id}/receive`),
+  markNotificationRecorded: (id: string, localPersonId?: string) =>
+    request('POST', `/notifications/${id}/record`, localPersonId ? { localPersonId } : {}),
+  createIncomingNotification: (data: any) => request('POST', '/notifications/incoming', data),
 
-  getNotification: (id: string) =>
-    fetch(`${API_BASE}/notifications/${id}`, { headers: getHeaders() }).then(handleResponse),
+  // ---------------------------------------------------------------- parishes
+  getParishes: (search?: string) => request('GET', `/parishes${qs({ search })}`),
+  getOurParish: () => request('GET', '/parishes/our-parish'),
+  updateOurParish: (data: any) => request('PUT', '/parishes/our-parish', data),
+  createParish: (data: any) => request('POST', '/parishes', data),
 
-  getPendingNotificationCount: () =>
-    fetch(`${API_BASE}/notifications/pending-count`, { headers: getHeaders() }).then(handleResponse),
+  // ---------------------------------------------------------------- record requests
+  getRecordRequests: (params: { direction?: string; status?: string; page?: number; limit?: number } = {}) =>
+    request('GET', `/record-requests${qs(params)}`),
+  getRecordRequest: (id: string) => request('GET', `/record-requests/${id}`),
+  createRecordRequest: (data: any) => request('POST', '/record-requests', data),
+  fulfillRecordRequest: (id: string, data: any) => request('POST', `/record-requests/${id}/fulfill`, data),
+  denyRecordRequest: (id: string, responseNotes?: string) => request('POST', `/record-requests/${id}/deny`, { responseNotes }),
+  cancelRecordRequest: (id: string) => request('POST', `/record-requests/${id}/cancel`),
+  inviteParish: (data: any) => request('POST', '/record-requests/invite', data),
+  getSentInvitations: () => request('GET', '/record-requests/invitations/sent'),
+  getRecordRequestCounts: () => request('GET', '/record-requests/counts'),
 
-  markNotificationSent: (id: string) =>
-    fetch(`${API_BASE}/notifications/${id}/send`, { method: 'POST', headers: getHeaders() }).then(handleResponse),
-
-  markNotificationReceived: (id: string) =>
-    fetch(`${API_BASE}/notifications/${id}/receive`, { method: 'POST', headers: getHeaders() }).then(handleResponse),
-
-  markNotificationRecorded: (id: string) =>
-    fetch(`${API_BASE}/notifications/${id}/record`, { method: 'POST', headers: getHeaders() }).then(handleResponse),
-
-  createIncomingNotification: (data: any) =>
-    fetch(`${API_BASE}/notifications/incoming`, {
-      method: 'POST',
-      headers: getHeaders(true),
-      body: JSON.stringify(data),
-    }).then(handleResponse),
-
-  // Parishes
-  getParishes: (search?: string) => {
-    const searchParams = search ? `?search=${encodeURIComponent(search)}` : '';
-    return fetch(`${API_BASE}/parishes${searchParams}`, { headers: getHeaders() }).then(handleResponse);
-  },
-
-  getOurParish: () =>
-    fetch(`${API_BASE}/parishes/our-parish`, { headers: getHeaders() }).then(handleResponse),
-
-  createParish: (data: any) =>
-    fetch(`${API_BASE}/parishes`, {
-      method: 'POST',
-      headers: getHeaders(true),
-      body: JSON.stringify(data),
-    }).then(handleResponse),
-
-  setupParish: (data: any) =>
-    fetch(`${API_BASE}/parishes/setup`, {
-      method: 'POST',
-      headers: getHeaders(true),
-      body: JSON.stringify(data),
-    }).then(handleResponse),
-
-  updateParish: (id: string, data: any) =>
-    fetch(`${API_BASE}/parishes/${id}`, {
-      method: 'PUT',
-      headers: getHeaders(true),
-      body: JSON.stringify(data),
-    }).then(handleResponse),
-
-  // Record Requests
-  getRecordRequests: (params: { direction?: string; status?: string; page?: number; limit?: number } = {}) => {
-    const searchParams = new URLSearchParams();
-    if (params.direction) searchParams.set('direction', params.direction);
-    if (params.status) searchParams.set('status', params.status);
-    if (params.page) searchParams.set('page', String(params.page));
-    if (params.limit) searchParams.set('limit', String(params.limit));
-    return fetch(`${API_BASE}/record-requests?${searchParams}`, { headers: getHeaders() }).then(handleResponse);
-  },
-
-  getRecordRequest: (id: string) =>
-    fetch(`${API_BASE}/record-requests/${id}`, { headers: getHeaders() }).then(handleResponse),
-
-  createRecordRequest: (data: any) =>
-    fetch(`${API_BASE}/record-requests`, {
-      method: 'POST',
-      headers: getHeaders(true),
-      body: JSON.stringify(data),
-    }).then(handleResponse),
-
-  fulfillRecordRequest: (id: string, data: any) =>
-    fetch(`${API_BASE}/record-requests/${id}/fulfill`, {
-      method: 'POST',
-      headers: getHeaders(true),
-      body: JSON.stringify(data),
-    }).then(handleResponse),
-
-  denyRecordRequest: (id: string, responseNotes?: string) =>
-    fetch(`${API_BASE}/record-requests/${id}/deny`, {
-      method: 'POST',
-      headers: getHeaders(true),
-      body: JSON.stringify({ responseNotes }),
-    }).then(handleResponse),
-
-  cancelRecordRequest: (id: string) =>
-    fetch(`${API_BASE}/record-requests/${id}/cancel`, {
-      method: 'POST',
-      headers: getHeaders(),
-    }).then(handleResponse),
-
-  inviteParish: (data: any) =>
-    fetch(`${API_BASE}/record-requests/invite`, {
-      method: 'POST',
-      headers: getHeaders(true),
-      body: JSON.stringify(data),
-    }).then(handleResponse),
-
-  getSentInvitations: () =>
-    fetch(`${API_BASE}/record-requests/invitations/sent`, { headers: getHeaders() }).then(handleResponse),
-
-  getRecordRequestCounts: () =>
-    fetch(`${API_BASE}/record-requests/counts`, { headers: getHeaders() }).then(handleResponse),
-
-  // Import
+  // ---------------------------------------------------------------- CSV / Excel import
   previewImport: (file: File, sacramentType: string) => {
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('sacramentType', sacramentType);
-    return fetch(`${API_BASE}/import/preview`, {
-      method: 'POST',
-      headers: { ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}) },
-      body: formData,
-    }).then(handleResponse);
+    const form = new FormData();
+    form.append('file', file);
+    form.append('sacramentType', sacramentType);
+    return request('POST', '/import/preview', form);
   },
-
   executeImport: (file: File, sacramentType: string, church: string, churchCity: string, minister: string, ministerType: string) => {
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('sacramentType', sacramentType);
-    formData.append('church', church);
-    formData.append('churchCity', churchCity);
-    formData.append('minister', minister);
-    formData.append('ministerType', ministerType);
-    return fetch(`${API_BASE}/import/execute`, {
-      method: 'POST',
-      headers: { ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}) },
-      body: formData,
-    }).then(handleResponse);
+    const form = new FormData();
+    form.append('file', file);
+    form.append('sacramentType', sacramentType);
+    form.append('church', church);
+    form.append('churchCity', churchCity);
+    form.append('minister', minister);
+    form.append('ministerType', ministerType);
+    return request('POST', '/import/execute', form);
   },
+  downloadTemplate: (sacramentType: string) =>
+    downloadFile(`/import/template/${sacramentType}`, `${sacramentType}_import_template.csv`),
 
-  downloadTemplate: (sacramentType: string) => {
-    window.open(`${API_BASE}/import/template/${sacramentType}`, '_blank');
-  },
+  // ---------------------------------------------------------------- scanned register books (OCR)
+  getDocumentUploads: (params: { status?: string; registerType?: string; page?: number; limit?: number } = {}) =>
+    request('GET', `/documents/uploads${qs(params)}`),
+  getDocumentUpload: (id: string) => request('GET', `/documents/uploads/${id}`),
+  uploadDocument: (form: FormData) => request('POST', '/documents/uploads', form),
+  processDocument: (id: string) => request('POST', `/documents/uploads/${id}/process`),
+  deleteDocumentUpload: (id: string) => request('DELETE', `/documents/uploads/${id}`),
+  /** Object URL of the original scan; pass page for a rendered PDF page image. Revoke when done. */
+  getDocumentPageImageUrl: (id: string, page?: number) =>
+    fetchObjectUrl(`/documents/uploads/${id}/${page ? `pages/${page}/image` : 'file'}`),
+  getReviewQueue: (params: { status?: string; registerType?: string; uploadId?: string; page?: number; limit?: number } = {}) =>
+    request('GET', `/documents/review-queue${qs(params)}`),
+  getReviewItem: (id: string) => request('GET', `/documents/review-queue/${id}`),
+  updateReviewItem: (id: string, data: any) => request('PUT', `/documents/review-queue/${id}`, data),
+  createRecordFromReviewItem: (id: string, data: any) => request('POST', `/documents/review-queue/${id}/create-record`, data),
+  skipReviewItem: (id: string, reason?: string) => request('POST', `/documents/review-queue/${id}/skip`, { reason }),
+  restoreReviewItem: (id: string) => request('POST', `/documents/review-queue/${id}/restore`),
+  getDocumentStats: () => request('GET', '/documents/stats'),
 
-  // Export
-  downloadCertificate: (type: string, personId: string, eventId?: string) => {
-    const params = eventId ? `?eventId=${eventId}` : '';
-    window.open(`${API_BASE}/export/certificate/${type}/${personId}${params}`, '_blank');
-  },
-
-  downloadNotificationLetter: (notificationId: string) => {
-    window.open(`${API_BASE}/export/notification-letter/${notificationId}`, '_blank');
-  },
-
-  downloadRegisterPage: (type: string, year: number) => {
-    window.open(`${API_BASE}/export/register/${type}/${year}`, '_blank');
-  },
+  // ---------------------------------------------------------------- PDFs
+  downloadCertificate: (type: string, personId: string, eventId?: string) =>
+    openPdf(`/export/certificate/${type}/${personId}${qs({ eventId })}`, `${type}_certificate.pdf`),
+  downloadNotificationLetter: (notificationId: string) =>
+    openPdf(`/export/notification-letter/${notificationId}`, 'notification_letter.pdf'),
+  downloadRegisterPage: (type: string, year: number) => openPdf(`/export/register/${type}/${year}`, `${type}_register_${year}.pdf`),
 };
 
 export default api;

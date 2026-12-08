@@ -11,10 +11,11 @@ export default defineConfig({
     emptyOutDir: true,
   },
   server: {
-    port: 5173,
+    port: Number(process.env.VITE_PORT || 5173),
     proxy: {
       '/api': {
-        target: 'http://localhost:3000',
+        // Override with SRMS_API_PORT when the API runs on another port (tests, parallel dev servers)
+        target: `http://localhost:${process.env.SRMS_API_PORT || process.env.PORT || 3000}`,
         changeOrigin: true,
       },
     },

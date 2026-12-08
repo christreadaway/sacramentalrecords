@@ -1,64 +1,29 @@
 import Database from 'better-sqlite3';
-import path from 'path';
-import { fileURLToPath } from 'url';
-import { createTables } from './schema.js';
+import { BACKUP_DIR, DB_PATH } from '../config.js';
+import { initializeSchema } from './migrations.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const db = new Database(DB_PATH);
 
-const dbPath = path.join(__dirname, '../../../data/srms.db');
-
-// Ensure data directory exists
-import fs from 'fs';
-const dataDir = path.dirname(dbPath);
-if (!fs.existsSync(dataDir)) {
-  fs.mkdirSync(dataDir, { recursive: true });
-}
-
-const db = new Database(dbPath);
-
-// Enable foreign keys
+// WAL lets readers and the writer work at the same time and makes online backups safe.
+db.pragma('journal_mode = WAL');
+db.pragma('busy_timeout = 5000');
 db.pragma('foreign_keys = ON');
 
-// Initialize tables
-db.exec(createTables);
+export const schemaResult = initializeSchema(db, BACKUP_DIR);
 
 export default db;
 
-// Helper function to get next entry number
+/**
+ * @deprecated TEMPORARY shim so routes not yet migrated keep running.
+ * Use nextEntryNumber(parishId, sacramentType, eventDate) from lib/registers.ts.
+ * Delete this once no route imports it.
+ */
 export function getNextEntryNumber(registerType: string): string {
-  const currentYear = new Date().getFullYear();
-
-  const seq = db.prepare(`
-    SELECT current_number, year FROM entry_sequences WHERE register_type = ?
-  `).get(registerType) as { current_number: number; year: number } | undefined;
-
-  let nextNumber = 1;
-
-  if (seq) {
-    if (seq.year !== currentYear) {
-      // New year, reset sequence
-      db.prepare(`
-        UPDATE entry_sequences SET current_number = 1, year = ? WHERE register_type = ?
-      `).run(currentYear, registerType);
-      nextNumber = 1;
-    } else {
-      nextNumber = seq.current_number + 1;
-      db.prepare(`
-        UPDATE entry_sequences SET current_number = ? WHERE register_type = ?
-      `).run(nextNumber, registerType);
-    }
-  }
-
-  // Format: YEAR-TYPE-NUMBER (e.g., 2026-BAP-001)
-  const typePrefix = {
-    baptism: 'BAP',
-    first_communion: 'FC',
-    confirmation: 'CON',
-    marriage: 'MAR',
-    death: 'DEA',
-    profession_of_faith: 'POF'
-  }[registerType] || 'UNK';
-
-  return `${currentYear}-${typePrefix}-${String(nextNumber).padStart(3, '0')}`;
+  const parish = db.prepare(`SELECT id FROM parishes WHERE is_on_platform = 1 ORDER BY created_at LIMIT 1`).get() as any;
+  const year = new Date().getFullYear();
+  const prefix = `${year}-${({ baptism: 'BAP', first_communion: 'FC', confirmation: 'CON', marriage: 'MAR', death: 'DEA' } as any)[registerType] || 'UNK'}-`;
+  const rows = db.prepare(`SELECT entry_number FROM sacramental_events WHERE entry_number LIKE ?`).all(`${prefix}%`) as any[];
+  const max = rows.reduce((m, r) => Math.max(m, parseInt(String(r.entry_number).slice(prefix.length), 10) || 0), 0);
+  void parish;
+  return `${prefix}${String(max + 1).padStart(3, '0')}`;
 }
